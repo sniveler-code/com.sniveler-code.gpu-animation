@@ -8,6 +8,7 @@
 [![Render Pipeline](https://img.shields.io/badge/Pipeline-URP-blue?style=flat-square)](#)
 [![ECS](https://img.shields.io/badge/Architecture-DOTS-brightgreen?style=flat-square)](#)
 [![Asset Store](https://img.shields.io/badge/Unity%20Asset%20Store-FREE-0071C5?style=flat-square&logo=unity)](https://assetstore.unity.com/packages/slug/246164)
+[![Live Demo](https://img.shields.io/badge/Live%20Demo-WebGPU-00e5ff?style=flat-square)](https://sniveler-code.github.io/demos/gpu-animation/)
 
 *Render thousands of animated units at maximum FPS with zero CPU bottlenecks.*
 
@@ -16,6 +17,14 @@
 ---
 
 <div align="center">
+
+## 🎮 Live WebGPU Demo
+
+**[▶ Launch Interactive Demo in Browser (WebGPU)](https://sniveler-code.github.io/demos/gpu-animation/)** · *[Try PRO Demo](https://sniveler-code.github.io/demos/gpu-animation-pro/)*
+
+*(Requires a WebGPU-enabled browser such as Chrome or Edge.)*
+
+---
 
 ## 🎬 Watch Demo Video
 
@@ -202,7 +211,7 @@ Loved the performance but need more features for a full-scale game? **[GPU Anima
 | **Smooth Transitions** | ❌ | ✅ Smooth crossfading between animation states |
 | **Tick Rate Optimization** | ❌ | ✅ Reduce update frequency for distant units |
 
-👉 **[Get GPU Animation Entities PRO on the Asset Store](https://assetstore.unity.com/packages/tools/animation/gpu-animation-entities-pro-370150)**
+👉 **[Get GPU Animation Entities PRO on the Asset Store](https://assetstore.unity.com/packages/tools/animation/gpu-animation-entities-pro-370150)** · **[Try PRO Live Demo](https://sniveler-code.github.io/demos/gpu-animation-pro/)**
 
 ## 🛠️ Technical Requirements
 
