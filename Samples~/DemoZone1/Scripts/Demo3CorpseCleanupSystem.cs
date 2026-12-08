@@ -1,10 +1,11 @@
-﻿using Unity.Burst;
+using Unity.Burst;
 using Unity.Collections;
 using Unity.Entities;
 using Unity.Transforms;
 
 namespace SnivelerCode.GpuAnimation.DemoZone3
 {
+    [BurstCompile]
     public partial struct Demo3CorpseCleanupSystem : ISystem
     {
         private EntityQuery _query;
@@ -33,21 +34,21 @@ namespace SnivelerCode.GpuAnimation.DemoZone3
             }.ScheduleParallel(_query, state.Dependency);
         }
 
-        [BurstCompile]
+        [BurstCompile(OptimizeFor = OptimizeFor.Performance, FloatMode = FloatMode.Fast, DisableSafetyChecks = true)]
         public partial struct CleanupJob : IJobEntity
         {
             public float DeltaTime;
             public EntityCommandBuffer.ParallelWriter CommandBuffer;
 
             private void Execute([ChunkIndexInQuery] int chunkIndex, Entity entity,
-                ref Demo3DeadData data, RefRW<LocalTransform> transform)
+                ref Demo3DeadData data, ref LocalTransform transform)
             {
-                data.Progress += DeltaTime;
-                if (data.Progress < 5.0f) return;
+                float progress = data.Progress + DeltaTime;
+                data.Progress = progress;
+                if (progress < 5.0f) return;
 
-                float sinkProgress = (data.Progress - 5.0f) / 2f;
-                transform.ValueRW.Position.y -= DeltaTime * 1.0f;
-                if (sinkProgress >= 1.0f)
+                transform.Position.y -= DeltaTime;
+                if (progress >= 7.0f)
                 {
                     CommandBuffer.DestroyEntity(chunkIndex, entity);
                 }

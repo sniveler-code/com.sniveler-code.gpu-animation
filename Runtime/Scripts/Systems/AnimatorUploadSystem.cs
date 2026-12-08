@@ -1,5 +1,6 @@
-﻿using SnivelerCode.GpuAnimation.Runtime.Components;
+using SnivelerCode.GpuAnimation.Runtime.Components;
 using SnivelerCode.GpuAnimation.Runtime.Utils;
+using Unity.Collections;
 using Unity.Entities;
 using UnityEngine;
 
@@ -32,10 +33,12 @@ namespace SnivelerCode.GpuAnimation.Runtime.Systems
             if (bufferData.Capacity == 0 || indexState.Value == 0) return;
 
             int readIndex = 1 - bufferData.WriteIndex;
-            if (readIndex == 0) bufferData.Handle0.Complete();
+            bool readZero = readIndex == 0;
+            if (readZero) bufferData.Handle0.Complete();
             else bufferData.Handle1.Complete();
 
-            var arrayToUpload = readIndex == 0 ? bufferData.Array0 : bufferData.Array1;
+            var arrayToUpload = readZero ? bufferData.Array0 : bufferData.Array1;
+            if (!arrayToUpload.IsCreated) return;
 
             if (bufferData.Capacity > _currentBufferCapacity)
             {
@@ -43,12 +46,17 @@ namespace SnivelerCode.GpuAnimation.Runtime.Systems
                 _gpuStateBuffer1?.Release();
 
                 _currentBufferCapacity = bufferData.Capacity;
-                _gpuStateBuffer0 = new GraphicsBuffer(GraphicsBuffer.Target.Structured, _currentBufferCapacity, 16);
-                _gpuStateBuffer1 = new GraphicsBuffer(GraphicsBuffer.Target.Structured, _currentBufferCapacity, 16);
+                _gpuStateBuffer0 = new GraphicsBuffer(GraphicsBuffer.Target.Structured,
+                    GraphicsBuffer.UsageFlags.LockBufferForWrite, _currentBufferCapacity, 16);
+                _gpuStateBuffer1 = new GraphicsBuffer(GraphicsBuffer.Target.Structured,
+                    GraphicsBuffer.UsageFlags.LockBufferForWrite, _currentBufferCapacity, 16);
             }
 
-            var gpuBufferToBind = readIndex == 0 ? _gpuStateBuffer0 : _gpuStateBuffer1;
-            gpuBufferToBind.SetData(arrayToUpload, 0, 0, indexState.Value);
+            var gpuBufferToBind = readZero ? _gpuStateBuffer0 : _gpuStateBuffer1;
+            int uploadCount = indexState.Value;
+            var gpuSlice = gpuBufferToBind.LockBufferForWrite<GpuInstanceAnimState>(0, uploadCount);
+            NativeArray<GpuInstanceAnimState>.Copy(arrayToUpload, 0, gpuSlice, 0, uploadCount);
+            gpuBufferToBind.UnlockBufferAfterWrite<GpuInstanceAnimState>(uploadCount);
             Shader.SetGlobalBuffer(AnimatorUtils.AnimBufferState, gpuBufferToBind);
         }
     }

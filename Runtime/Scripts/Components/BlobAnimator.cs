@@ -1,46 +1,53 @@
+using System.Runtime.InteropServices;
 using Unity.Entities;
 using Unity.Mathematics;
 
 namespace SnivelerCode.GpuAnimation.Runtime.Components
 {
+    [StructLayout(LayoutKind.Sequential)]
     public struct BlobAnimatorData : IComponentData
     {
         public BlobAssetReference<BlobAnimatorAsset> Value;
         public uint Offset;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
     public struct BlobAnimatorAsset
     {
         public ulong MatricesHash;
-        public byte BoneCount;
         public BlobArray<BlobAnimationAsset> Animations;
         public uint TriggerMask;
+        public byte BoneCount;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
     public struct BlobAnimationAsset
     {
-        public byte Fps;
-        public uint Start;
-        public ushort Frames;
-        public float Speed;
-        public bool Loop;
         public BlobArray<BlobTransitionAsset> Transitions;
+        public uint Start;
+        public float Speed;
+        public ushort Frames;
+        public byte Fps;
+        public bool Loop;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
     public struct BlobTransitionAsset
     {
-        public byte Index;
-        public ushort Start;
         public BlobArray<BlobConditionAsset> Conditions;
+        public ushort Start;
+        public byte Index;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
     public struct BlobConditionAsset
     {
+        public float Threshold;
         public byte Parameter;
         public byte Mode;
-        public float Threshold;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
     public struct GpuBlobAnimationAsset
     {
         public BlobArray<float3x4> MatricesLbs;

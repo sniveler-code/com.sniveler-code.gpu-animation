@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using JetBrains.Annotations;
 using UnityEngine;
 
 namespace SnivelerCode.GpuAnimation.Runtime.Components
@@ -9,10 +10,14 @@ namespace SnivelerCode.GpuAnimation.Runtime.Components
     {
         public List<string> BonesNames;
 
-        public MonoBlobBones(Transform[] bones)
+        public MonoBlobBones([NotNull] Transform[] bones)
         {
-            BonesNames = new List<string>();
-            Array.ForEach(bones, bone => BonesNames.Add(bone.name));
+            int len = bones?.Length ?? 0;
+            BonesNames = new List<string>(len);
+            for (int i = 0; i < len; i++)
+            {
+                BonesNames.Add(bones[i].name);
+            }
         }
     }
 }

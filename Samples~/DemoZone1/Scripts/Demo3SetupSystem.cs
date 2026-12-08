@@ -1,4 +1,4 @@
-﻿using SnivelerCode.GpuAnimation.Runtime.Components;
+using SnivelerCode.GpuAnimation.Runtime.Components;
 using Unity.Burst;
 using Unity.Collections;
 using Unity.Entities;
@@ -8,6 +8,7 @@ using Unity.Rendering;
 namespace SnivelerCode.GpuAnimation.DemoZone3
 {
     [UpdateInGroup(typeof(PresentationSystemGroup))]
+    [BurstCompile]
     public partial struct Demo3SetupSystem : ISystem
     {
         private EntityQuery _query;
@@ -17,7 +18,8 @@ namespace SnivelerCode.GpuAnimation.DemoZone3
         public void OnCreate(ref SystemState state)
         {
             _query = new EntityQueryBuilder(Allocator.Temp)
-                .WithAll<MeshLODComponent, AnimatorLodTag, Demo3SpawnerTag>()
+                .WithAll<MeshLODComponent, AnimatorLodTag>()
+                .WithAllRW<Demo3SpawnerTag>()
                 .Build(ref state);
 
             _configLookup = state.GetComponentLookup<Demo3CombatData>(true);
@@ -29,7 +31,6 @@ namespace SnivelerCode.GpuAnimation.DemoZone3
         [BurstCompile]
         public void OnUpdate(ref SystemState state)
         {
-            if(_query.IsEmpty) return;
             var ecbSingleton = SystemAPI.GetSingleton<BeginInitializationEntityCommandBufferSystem.Singleton>();
             var ecb = ecbSingleton.CreateCommandBuffer(state.WorldUnmanaged);
 
@@ -42,26 +43,27 @@ namespace SnivelerCode.GpuAnimation.DemoZone3
             }.ScheduleParallel(_query, state.Dependency);
         }
 
-        [BurstCompile]
+        [BurstCompile(OptimizeFor = OptimizeFor.Performance, DisableSafetyChecks = true)]
         public partial struct ProcessSetupJob : IJobEntity
         {
-            private void Execute([EntityIndexInQuery] int index, Entity entity, in MeshLODComponent lod)
+            public EntityCommandBuffer.ParallelWriter CommandBuffer;
+            [ReadOnly] public ComponentLookup<Demo3CombatData> Configs;
+
+            private void Execute([ChunkIndexInQuery] int chunkIndex, Entity entity,
+                in MeshLODComponent lod, EnabledRefRW<Demo3SpawnerTag> spawnerTag)
             {
                 if (!Configs.TryGetComponent(lod.Group, out var config)) return;
-                CommandBuffer.SetComponentEnabled<Demo3SpawnerTag>(index, entity, false);
-                CommandBuffer.AddComponent(index, entity, new Demo3MaterialEmissionColor
+                spawnerTag.ValueRW = false;
+                CommandBuffer.AddComponent(chunkIndex, entity, new Demo3MaterialEmissionColor
                 {
                     Value = config.Team switch
                     {
-                        Demo3Faction.Red => new float4(4f, 0.1f, 0f, 1),
-                        Demo3Faction.Blue => new float4(1f, 1f, 4f, 1),
-                        _ => new float4(0f, 0.1f, 0f, 1)
+                        Demo3Faction.Red => new float4(4f, 0.1f, 0f, 1f),
+                        Demo3Faction.Blue => new float4(1f, 1f, 4f, 1f),
+                        _ => new float4(0f, 0.1f, 0f, 1f)
                     }
                 });
             }
-
-            public EntityCommandBuffer.ParallelWriter CommandBuffer;
-            [ReadOnly] public ComponentLookup<Demo3CombatData> Configs;
         }
     }
 }

@@ -1,4 +1,4 @@
-﻿#if UNITY_EDITOR
+#if UNITY_EDITOR
 
 using System.Collections.Generic;
 using System.IO;
@@ -15,92 +15,109 @@ namespace SnivelerCode.GpuAnimation.Editor.Window
         {
             var rootObject = new GameObject(instance.Source.name);
             var lodGroupComponent = rootObject.AddComponent<LODGroup>();
-            var lodsGroups = new List<LOD>();
+            var lodsGroups = new List<LOD>(instance.Lods.Count);
+            var tempMeshes = new List<Mesh>();
+
+            var masterBoneIndexMap = new Dictionary<string, int>(instance.MasterBones.Length);
+            for (int m = 0; m < instance.MasterBones.Length; m++)
+            {
+                masterBoneIndexMap.TryAdd(instance.MasterBones[m].name, m);
+            }
+
+            Vector3 localScale = instance.Source.transform.lossyScale;
+            Matrix4x4 sourceWorldToLocal = instance.Source.transform.worldToLocalMatrix;
 
             for (int i = 0; i < instance.Lods.Count; ++i)
             {
                 LodInstance lodInstance = instance.Lods[i];
                 var combineInstances = new List<CombineInstance>();
                 var allMaterials = new List<Material>();
-                Vector3 localScale = instance.Source.transform.lossyScale;
-                foreach (var skin in lodInstance.Skins)
+                tempMeshes.Clear();
+
+                for (int s = 0; s < lodInstance.Skins.Length; s++)
                 {
+                    var skin = lodInstance.Skins[s];
                     if (skin == null || skin.sharedMesh == null) continue;
                     Mesh originalMesh = skin.sharedMesh;
                     PrepareMesh(originalMesh);
 
                     Mesh tempMesh = Object.Instantiate(originalMesh);
+                    tempMeshes.Add(tempMesh);
+
                     Vector3[] originalVerts = tempMesh.vertices;
-                    var scaleVectors = new Vector3[originalVerts.Length];
-                    for (int k = 0; k < scaleVectors.Length; ++k)
+                    for (int k = 0; k < originalVerts.Length; ++k)
                     {
-                        scaleVectors[k] = Vector3.Scale(originalVerts[k], localScale);
+                        originalVerts[k] = Vector3.Scale(originalVerts[k], localScale);
                     }
 
-                    tempMesh.vertices = scaleVectors;
+                    tempMesh.vertices = originalVerts;
                     tempMesh.RecalculateNormals();
 
-                    var boneIndexes = new List<Vector4>(tempMesh.vertexCount);
-                    var boneWeights = new List<Vector4>(tempMesh.vertexCount);
-                    int[] boneMap = new int[skin.bones.Length];
-                    for (int b = 0; b < skin.bones.Length; b++)
+                    int skinBoneCount = skin.bones.Length;
+                    int[] boneMap = new int[skinBoneCount];
+                    for (int b = 0; b < skinBoneCount; b++)
                     {
                         string boneName = skin.bones[b].name;
-                        int masterIndex = -1;
-
-                        for (int m = 0; m < instance.MasterBones.Length; m++)
+                        if (!masterBoneIndexMap.TryGetValue(boneName, out int masterIndex))
                         {
-                            if (instance.MasterBones[m].name != boneName)
-                            {
-                                continue;
-                            }
-
-                            masterIndex = m;
-                            break;
-                        }
-
-                        if (masterIndex == -1)
-                        {
-                            Debug.LogWarning($"[SCGpuAnimation] Bone {skin.bones[b].name} not found in MasterBones!");
+                            Debug.LogWarning($"[SCGpuAnimation] Bone {boneName} not found in MasterBones!");
                             masterIndex = 0;
                         }
 
                         boneMap[b] = masterIndex;
                     }
 
-                    foreach (BoneWeight bw in tempMesh.boneWeights)
+                    BoneWeight[] meshBoneWeights = tempMesh.boneWeights;
+                    int bwCount = meshBoneWeights.Length;
+                    var boneIndexes = new Vector4[bwCount];
+                    var boneWeights = new Vector4[bwCount];
+
+                    for (int bwIdx = 0; bwIdx < bwCount; bwIdx++)
                     {
-                        boneIndexes.Add(new Vector4(
+                        BoneWeight bw = meshBoneWeights[bwIdx];
+                        boneIndexes[bwIdx] = new Vector4(
                             boneMap[bw.boneIndex0],
                             boneMap[bw.boneIndex1],
                             boneMap[bw.boneIndex2],
                             boneMap[bw.boneIndex3]
-                        ));
-
-                        boneWeights.Add(new Vector4(bw.weight0, bw.weight1, bw.weight2, bw.weight3));
+                        );
+                        boneWeights[bwIdx] = new Vector4(bw.weight0, bw.weight1, bw.weight2, bw.weight3);
                     }
 
                     tempMesh.SetUVs(2, boneIndexes);
                     tempMesh.SetUVs(3, boneWeights);
 
-                    for (int subMeshIndex = 0; subMeshIndex < tempMesh.subMeshCount; subMeshIndex++)
+                    Matrix4x4 skinTransform = sourceWorldToLocal * skin.transform.localToWorldMatrix;
+                    Material[] skinSharedMats = skin.sharedMaterials;
+                    int subMeshCount = tempMesh.subMeshCount;
+
+                    for (int subMeshIndex = 0; subMeshIndex < subMeshCount; subMeshIndex++)
                     {
-                        var ci = new CombineInstance
+                        combineInstances.Add(new CombineInstance
                         {
                             mesh = tempMesh,
                             subMeshIndex = subMeshIndex,
-                            transform = instance.Source.transform.worldToLocalMatrix * skin.transform.localToWorldMatrix
-                        };
+                            transform = skinTransform
+                        });
 
-                        combineInstances.Add(ci);
-                        allMaterials.Add(subMeshIndex < skin.sharedMaterials.Length
-                            ? skin.sharedMaterials[subMeshIndex]
+                        allMaterials.Add(subMeshIndex < skinSharedMats.Length && skinSharedMats[subMeshIndex] != null
+                            ? skinSharedMats[subMeshIndex]
                             : new Material(instance.Shader));
                     }
                 }
 
                 Mesh finalMergedMesh = new Mesh {indexFormat = IndexFormat.UInt32};
                 finalMergedMesh.CombineMeshes(combineInstances.ToArray(), false, true);
+                if (finalMergedMesh.vertexCount <= 65535)
+                {
+                    finalMergedMesh.indexFormat = IndexFormat.UInt16;
+                }
+
+                for (int tm = 0; tm < tempMeshes.Count; tm++)
+                {
+                    Object.DestroyImmediate(tempMeshes[tm]);
+                }
+
                 AssetDatabase.CreateAsset(finalMergedMesh, Path.Combine(folder, $"lod{i}.asset"));
 
                 var lodObject = new GameObject($"_lod{i}");
@@ -113,7 +130,7 @@ namespace SnivelerCode.GpuAnimation.Editor.Window
                 meshRenderer.reflectionProbeUsage = ReflectionProbeUsage.Off;
                 meshRenderer.lightProbeUsage = LightProbeUsage.Off;
 
-                var materialSet = new Dictionary<GUID, Material>();
+                var materialSet = new Dictionary<GUID, Material>(finalMergedMesh.subMeshCount);
                 var sharedMaterials = new Material[finalMergedMesh.subMeshCount];
 
                 for (int k = 0; k < finalMergedMesh.subMeshCount; ++k)
@@ -121,19 +138,17 @@ namespace SnivelerCode.GpuAnimation.Editor.Window
                     var sourceMaterial = allMaterials[k];
                     var materialGuid = AssetDatabase.GUIDFromAssetPath(AssetDatabase.GetAssetPath(sourceMaterial));
 
-                    if (!materialSet.ContainsKey(materialGuid))
+                    if (!materialSet.TryGetValue(materialGuid, out Material material))
                     {
-                        var material = new Material(instance.Shader);
+                        material = new Material(instance.Shader);
 
-                        // color
                         if (sourceMaterial.HasProperty(AnimatorShaderProperty.BaseColorId))
                             material.SetColor(AnimatorShaderProperty.BaseColorId,
                                 sourceMaterial.GetColor(AnimatorShaderProperty.BaseColorId));
                         else if (sourceMaterial.HasProperty(AnimatorShaderProperty.ColorId))
-                            material.SetColor(AnimatorShaderProperty.ColorId,
+                            material.SetColor(AnimatorShaderProperty.BaseColorId,
                                 sourceMaterial.GetColor(AnimatorShaderProperty.ColorId));
 
-                        // texture
                         if (sourceMaterial.HasProperty(AnimatorShaderProperty.BaseMapId))
                             material.SetTexture(AnimatorShaderProperty.BaseMapId,
                                 sourceMaterial.GetTexture(AnimatorShaderProperty.BaseMapId));
@@ -148,7 +163,7 @@ namespace SnivelerCode.GpuAnimation.Editor.Window
                         EditorUtility.SetDirty(material);
                     }
 
-                    sharedMaterials[k] = materialSet[materialGuid];
+                    sharedMaterials[k] = material;
                 }
 
                 meshRenderer.sharedMaterials = sharedMaterials;

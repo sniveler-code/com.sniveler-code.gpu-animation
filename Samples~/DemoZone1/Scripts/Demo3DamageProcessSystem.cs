@@ -1,14 +1,16 @@
-﻿using SnivelerCode.GpuAnimation.Runtime.Components;
+using SnivelerCode.GpuAnimation.Runtime.Components;
 using SnivelerCode.GpuAnimation.Runtime.Systems;
 using SnivelerCode.GpuAnimation.Runtime.Utils;
 using Unity.Burst;
 using Unity.Collections;
 using Unity.Entities;
+using Unity.Jobs;
 
 namespace SnivelerCode.GpuAnimation.DemoZone3
 {
     [UpdateInGroup(typeof(SimulationSystemGroup))]
     [UpdateBefore(typeof(AnimatorProcessSystem))]
+    [BurstCompile]
     public partial struct Demo3DamageProcessSystem : ISystem
     {
         private EntityQuery _query;
@@ -19,66 +21,57 @@ namespace SnivelerCode.GpuAnimation.DemoZone3
             _query = new EntityQueryBuilder(Allocator.Temp)
                 .WithAllRW<Demo3CombatData, AnimatorData>()
                 .WithAll<Demo3UnitConfig, AnimatorGpuIndex>()
-                .WithNone<Demo3DeadData>()
+                .WithDisabledRW<Demo3DeadData>()
                 .Build(ref state);
 
             state.RequireForUpdate(_query);
-            state.RequireForUpdate<EndSimulationEntityCommandBufferSystem.Singleton>();
         }
 
         [BurstCompile]
         public void OnUpdate(ref SystemState state)
         {
-            var ecbSingleton = SystemAPI.GetSingleton<EndSimulationEntityCommandBufferSystem.Singleton>();
-            var ecb = ecbSingleton.CreateCommandBuffer(state.WorldUnmanaged);
-
             var decisionSystem = state.WorldUnmanaged.GetExistingUnmanagedSystem<Demo3CombatDecisionSystem>();
             ref var combatSys = ref state.WorldUnmanaged.GetUnsafeSystemRef<Demo3CombatDecisionSystem>(decisionSystem);
+            if (!combatSys.DamageBuffer.IsCreated) return;
 
-            var combinedDependency = Unity.Jobs.JobHandle
-                .CombineDependencies(state.Dependency, combatSys.MailboxWriterDependency);
+            var combinedDependency = JobHandle.CombineDependencies(state.Dependency, combatSys.MailboxWriterDependency);
 
             state.Dependency = new ProcessDamageJob
             {
-                CommandBuffer = ecb.AsParallelWriter(),
                 DamageBuffer = combatSys.DamageBuffer.AsReadOnly()
             }.ScheduleParallel(_query, combinedDependency);
         }
 
-        [BurstCompile]
-        [WithNone(typeof(Demo3DeadData))]
+        [BurstCompile(OptimizeFor = OptimizeFor.Performance, FloatMode = FloatMode.Fast, DisableSafetyChecks = true)]
         public partial struct ProcessDamageJob : IJobEntity
         {
-            private void Execute([ChunkIndexInQuery] int chunkIndex, Entity entity,
-                in Demo3UnitConfig config, in AnimatorGpuIndex gpuIndex,
-                ref Demo3CombatData combat, ref AnimatorData animator)
-            {
-                if (gpuIndex.Value >= DamageBuffer.Length) return;
+            [ReadOnly] public NativeArray<int>.ReadOnly DamageBuffer;
 
-                int dmgInt = DamageBuffer[gpuIndex.Value];
+            private void Execute(
+                in Demo3UnitConfig config, in AnimatorGpuIndex gpuIndex,
+                ref Demo3CombatData combat, ref AnimatorData animator,
+                EnabledRefRW<Demo3DeadData> deadTag)
+            {
+                ushort idx = gpuIndex.Value;
+                if (idx >= DamageBuffer.Length) return;
+
+                int dmgInt = DamageBuffer[idx];
                 if (dmgInt == 0) return;
 
-                float totalDamage = dmgInt / 100f;
-                combat.Health -= totalDamage;
+                combat.Health -= dmgInt * 0.01f;
 
                 ref readonly Demo3UnitConfigBlob staticData = ref config.Value.Value;
 
-                if (combat.Health <= 0)
+                if (combat.Health <= 0f)
                 {
-                    CommandBuffer.SetComponentEnabled<Demo3DeadData>(chunkIndex, entity, true);
+                    deadTag.ValueRW = true;
                     animator.Play(staticData.AnimationDeathIndex);
                 }
-                else
+                else if (animator.Index == 1)
                 {
-                    if (animator.Index == 1)
-                    {
-                        animator.Play(staticData.AnimationHitIndex);
-                    }
+                    animator.Play(staticData.AnimationHitIndex);
                 }
             }
-
-            public EntityCommandBuffer.ParallelWriter CommandBuffer;
-            public NativeArray<int>.ReadOnly DamageBuffer;
         }
     }
 }

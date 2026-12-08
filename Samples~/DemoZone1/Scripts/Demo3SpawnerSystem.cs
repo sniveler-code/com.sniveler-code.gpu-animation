@@ -1,4 +1,4 @@
-﻿using Unity.Burst;
+using Unity.Burst;
 using Unity.Collections;
 using Unity.Entities;
 using Unity.Mathematics;
@@ -7,13 +7,16 @@ using Unity.Transforms;
 namespace SnivelerCode.GpuAnimation.DemoZone3
 {
     [UpdateInGroup(typeof(InitializationSystemGroup))]
+    [BurstCompile]
     public partial struct Demo3SpawnerSystem : ISystem
     {
         private EntityQuery _query;
+        private uint _seedCounter;
 
         [BurstCompile]
         public void OnCreate(ref SystemState state)
         {
+            _seedCounter = 1u;
             _query = new EntityQueryBuilder(Allocator.Temp)
                 .WithAll<LocalTransform>()
                 .WithAllRW<Demo3SpawnerData>()
@@ -29,53 +32,61 @@ namespace SnivelerCode.GpuAnimation.DemoZone3
         {
             var buffer = SystemAPI.GetSingleton<EndInitializationEntityCommandBufferSystem.Singleton>();
             var commandBuffer = buffer.CreateCommandBuffer(state.WorldUnmanaged);
+            _seedCounter += 10007u;
 
             state.Dependency = new ProgressJob
             {
                 CommandBuffer = commandBuffer.AsParallelWriter(),
-                RandomIndex = UnityEngine.Random.Range(0, 99999),
+                RandomSeed = _seedCounter,
                 DeltaTime = SystemAPI.Time.DeltaTime
             }.ScheduleParallel(_query, state.Dependency);
         }
 
-        [BurstCompile]
+        [BurstCompile(OptimizeFor = OptimizeFor.Performance, FloatMode = FloatMode.Fast, DisableSafetyChecks = true)]
         public partial struct ProgressJob : IJobEntity
         {
-            private void Execute([EntityIndexInQuery] int index, in LocalTransform transform,
-                ref Demo3SpawnerData data)
+            public uint RandomSeed;
+            public EntityCommandBuffer.ParallelWriter CommandBuffer;
+            public float DeltaTime;
+
+            private void Execute([ChunkIndexInQuery] int chunkIndex, [EntityIndexInQuery] int entityIndex,
+                in LocalTransform transform, ref Demo3SpawnerData data)
             {
                 data.Progress += DeltaTime;
                 if (data.Progress < data.SpawnTime) return;
-                data.Progress = 0;
+                data.Progress = 0f;
 
-                var entities = new NativeArray<Entity>(data.Count, Allocator.Temp);
-                CommandBuffer.Instantiate(index, data.Prefab, entities);
+                int count = data.Count;
+                var entities = new NativeArray<Entity>(count, Allocator.Temp, NativeArrayOptions.UninitializedMemory);
+                CommandBuffer.Instantiate(chunkIndex, data.Prefab, entities);
 
-                int rows = (int) math.ceil((float) data.Count / data.Columns);
-                float offsetX = (data.Columns - 1) * data.Spacing * 0.5f;
-                float offsetZ = (rows - 1) * data.Spacing * 0.5f;
+                int columns = math.max(1, (int) data.Columns);
+                int rows = (count + columns - 1) / columns;
+                float spacing = data.Spacing;
+                float offsetX = (columns - 1) * spacing * 0.5f;
+                float offsetZ = (rows - 1) * spacing * 0.5f;
+                var rnd = Random.CreateFromIndex(RandomSeed + (uint) entityIndex * 4099u);
 
-                for (int i = 0; i < entities.Length; i++)
+                for (int i = 0; i < count; i++)
                 {
                     var entity = entities[i];
-                    int column = i % data.Columns;
-                    int row = i / data.Columns;
+                    int column = i % columns;
+                    int row = i / columns;
 
-                    var testRandom = Random.CreateFromIndex((uint) RandomIndex++);
                     float3 localPos = new float3(
-                        column * data.Spacing - offsetX,
-                        0,
-                        row * data.Spacing - offsetZ
+                        column * spacing - offsetX,
+                        0f,
+                        row * spacing - offsetZ
                     );
 
                     float3 worldPos = transform.Position + math.mul(transform.Rotation, localPos);
-                    CommandBuffer.SetComponent(index, entity,
+                    CommandBuffer.SetComponent(chunkIndex, entity,
                         LocalTransform.FromPositionRotation(worldPos, transform.Rotation));
 
-                    CommandBuffer.SetComponent(index, entity, new Demo3CombatData
+                    CommandBuffer.SetComponent(chunkIndex, entity, new Demo3CombatData
                     {
-                        Health = 100,
-                        CurrentCooldown = testRandom.NextFloat(0f, 1f),
+                        Health = 100f,
+                        CurrentCooldown = rnd.NextFloat(0f, 1f),
                         CurrentAttackProfileIndex = 255,
                         HasDealtDamage = false,
                         LockedHeatmapCell = new int2(-1, -1),
@@ -83,10 +94,6 @@ namespace SnivelerCode.GpuAnimation.DemoZone3
                     });
                 }
             }
-
-            [ReadOnly] public int RandomIndex;
-            public EntityCommandBuffer.ParallelWriter CommandBuffer;
-            public float DeltaTime;
         }
     }
 }

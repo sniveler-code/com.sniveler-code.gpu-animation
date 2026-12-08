@@ -1,4 +1,3 @@
-﻿using System.Linq;
 using SnivelerCode.GpuAnimation.Editor.Utils;
 using SnivelerCode.GpuAnimation.Runtime.Authoring;
 using SnivelerCode.GpuAnimation.Runtime.Components;
@@ -17,6 +16,15 @@ namespace SnivelerCode.GpuAnimation.Editor.Components
         private int _animationIndex;
         private int _currentFrame = -1;
         private Material _material;
+        private string[] _cachedAnimNames;
+        private int _cachedAnimCount = -1;
+
+        private void OnDisable()
+        {
+            if (_material == null) return;
+            DestroyImmediate(_material);
+            _material = null;
+        }
 
         private void OnSceneGUI()
         {
@@ -31,8 +39,9 @@ namespace SnivelerCode.GpuAnimation.Editor.Components
             if (lods.Length == 0) return;
             var lod0 = lods[0];
 
-            foreach (var renderer in lod0.renderers)
+            for (int i = 0; i < lod0.renderers.Length; i++)
             {
+                var renderer = lod0.renderers[i];
                 if (renderer == null) continue;
                 Mesh mesh = null;
                 switch (renderer)
@@ -67,11 +76,10 @@ namespace SnivelerCode.GpuAnimation.Editor.Components
         {
             var animator = (AnimatorAuthoring) target;
 #if SC_GPU_ANIMATION_DEBUG
-
             GUI.enabled = false;
             serializedObject.Update();
             EditorGUILayout.TextField("Animations", animator.Animations.Count.ToString());
-            EditorGUILayout.TextField($"Parameters", animator.Parameters.Count.ToString());
+            EditorGUILayout.TextField("Parameters", animator.Parameters.Count.ToString());
             EditorGUILayout.TextField("DefaultAnimation", animator.Animations[animator.DefaultAnimation].Name);
             GUI.enabled = true;
             EditorGUILayout.PropertyField(serializedObject.FindProperty(nameof(AnimatorAuthoring.Matrices)));
@@ -85,9 +93,18 @@ namespace SnivelerCode.GpuAnimation.Editor.Components
             if (prefabStage == null) return;
 
             if (animator.Animations is not {Count: > 0}) return;
-            string[] names = animator.Animations.Select(a => a.Name).ToArray();
-            EditorGUI.BeginChangeCheck();
-            int nextAnimation = EditorGUILayout.Popup("Animation", _animationIndex, names);
+
+            if (_cachedAnimNames == null || _cachedAnimCount != animator.Animations.Count)
+            {
+                _cachedAnimCount = animator.Animations.Count;
+                _cachedAnimNames = new string[_cachedAnimCount];
+                for (int i = 0; i < _cachedAnimCount; i++)
+                {
+                    _cachedAnimNames[i] = animator.Animations[i].Name;
+                }
+            }
+
+            int nextAnimation = EditorGUILayout.Popup("Animation", _animationIndex, _cachedAnimNames);
             if (nextAnimation != _animationIndex)
             {
                 _animationIndex = nextAnimation;

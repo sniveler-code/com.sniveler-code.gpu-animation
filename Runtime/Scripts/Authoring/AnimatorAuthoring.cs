@@ -18,6 +18,9 @@ namespace SnivelerCode.GpuAnimation.Runtime.Authoring
         {
             public override void Bake(AnimatorAuthoring data)
             {
+                if (data.Matrices == null) return;
+                DependsOn(data.Matrices);
+
                 using var builder = new BlobBuilder(Allocator.Temp);
                 ref BlobAnimatorAsset blobAsset = ref builder.ConstructRoot<BlobAnimatorAsset>();
 
@@ -28,38 +31,42 @@ namespace SnivelerCode.GpuAnimation.Runtime.Authoring
 
                 uint triggerMask = 0;
                 var paramsBuffer = AddBuffer<AnimatorParameterData>(entity);
-                for (int i = 0; i < data.Parameters.Count; i++)
+                if (data.Parameters != null)
                 {
-                    var parameter = data.Parameters[i];
-                    paramsBuffer.Add(new AnimatorParameterData {Value = parameter.Value});
-                    if (parameter.IsTrigger) triggerMask |= 1u << i;
+                    int paramCount = data.Parameters.Count;
+                    paramsBuffer.EnsureCapacity(paramCount);
+                    for (int i = 0; i < paramCount; i++)
+                    {
+                        var parameter = data.Parameters[i];
+                        paramsBuffer.Add(new AnimatorParameterData {Value = parameter.Value});
+                        if (parameter.IsTrigger) triggerMask |= 1u << i;
+                    }
                 }
 
                 blobAsset.TriggerMask = triggerMask;
 
+                int animCount = data.Animations?.Count ?? 0;
                 BlobBuilderArray<BlobAnimationAsset> animationArray =
-                    builder.Allocate(ref blobAsset.Animations, data.Animations.Count);
+                    builder.Allocate(ref blobAsset.Animations, animCount);
                 for (int i = 0; i < animationArray.Length; ++i)
                 {
                     MonoBlobAnimator monoAnimation = data.Animations[i];
                     monoAnimation.ToBlobAsset(ref animationArray[i]);
-                    if (monoAnimation.Transitions.Count <= 0)
-                    {
-                        continue;
-                    }
+                    int transCount = monoAnimation.Transitions?.Count ?? 0;
+                    if (transCount <= 0) continue;
 
                     BlobBuilderArray<BlobTransitionAsset> transitionArray = builder.Allocate(
                         ref animationArray[i].Transitions,
-                        monoAnimation.Transitions.Count);
+                        transCount);
 
                     for (int k = 0; k < transitionArray.Length; ++k)
                     {
-                        MonoBlobTransition monoTransition = data.Animations[i].Transitions[k];
+                        MonoBlobTransition monoTransition = monoAnimation.Transitions[k];
                         monoTransition.ToBlobAsset(ref transitionArray[k]);
 
+                        int condCount = monoTransition.Conditions?.Count ?? 0;
                         BlobBuilderArray<BlobConditionAsset> conditionsArray =
-                            builder.Allocate(ref transitionArray[k].Conditions,
-                                monoTransition.Conditions.Count);
+                            builder.Allocate(ref transitionArray[k].Conditions, condCount);
 
                         for (int m = 0; m < conditionsArray.Length; ++m)
                         {
@@ -73,7 +80,6 @@ namespace SnivelerCode.GpuAnimation.Runtime.Authoring
 
                 AddBlobAsset(ref blobAssetReference, out _);
                 AddComponent(entity, new BlobAnimatorData {Value = blobAssetReference});
-                AddComponent(entity, new AnimatorGpuIndex {Value = 0});
                 AddComponent(entity, new AnimatorData {Index = data.DefaultAnimation});
             }
         }

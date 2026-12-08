@@ -1,4 +1,4 @@
-﻿using SnivelerCode.GpuAnimation.Runtime.Components;
+using SnivelerCode.GpuAnimation.Runtime.Components;
 using Unity.Burst;
 using Unity.Collections;
 using Unity.Entities;
@@ -12,38 +12,43 @@ namespace SnivelerCode.GpuAnimation.Runtime.Systems
     public partial struct AnimatorLodSyncSystem : ISystem
     {
         private EntityQuery _query;
+        private ComponentLookup<AnimatorGpuIndex> _rootIndicesLookup;
 
         [BurstCompile]
         public void OnCreate(ref SystemState state)
         {
-            state.RequireForUpdate<EndSimulationEntityCommandBufferSystem.Singleton>();
-            state.RequireForUpdate<SnivelerInstanceID>();
+            _query = new EntityQueryBuilder(Allocator.Temp)
+                .WithAllRW<SnivelerInstanceID>()
+                .WithAll<MeshLODComponent>()
+                .WithDisabled<AnimatorLodTag>()
+                .Build(ref state);
+
+            _rootIndicesLookup = state.GetComponentLookup<AnimatorGpuIndex>(true);
+
+            state.RequireForUpdate(_query);
         }
 
         [BurstCompile]
         public void OnUpdate(ref SystemState state)
         {
-            var ecbSingleton = SystemAPI.GetSingleton<EndSimulationEntityCommandBufferSystem.Singleton>();
+            _rootIndicesLookup.Update(ref state);
             state.Dependency = new SyncIdJob
             {
-                RootIndices = SystemAPI.GetComponentLookup<AnimatorGpuIndex>(true),
-                Ecb = ecbSingleton.CreateCommandBuffer(state.WorldUnmanaged).AsParallelWriter()
-            }.ScheduleParallel(state.Dependency);
+                RootIndices = _rootIndicesLookup
+            }.ScheduleParallel(_query, state.Dependency);
         }
 
-        [BurstCompile]
-        [WithDisabled(typeof(AnimatorLodTag))]
+        [BurstCompile(OptimizeFor = OptimizeFor.Performance, DisableSafetyChecks = true)]
         private partial struct SyncIdJob : IJobEntity
         {
             [ReadOnly] public ComponentLookup<AnimatorGpuIndex> RootIndices;
-            public EntityCommandBuffer.ParallelWriter Ecb;
 
-            private void Execute(Entity entity, [ChunkIndexInQuery] int chunkIndex,
-                ref SnivelerInstanceID id, in MeshLODComponent lod)
+            private void Execute(ref SnivelerInstanceID id, in MeshLODComponent lod,
+                EnabledRefRW<AnimatorLodTag> lodTag)
             {
                 if (!RootIndices.TryGetComponent(lod.Group, out var rootIndex)) return;
                 id.Value = rootIndex.Value;
-                Ecb.SetComponentEnabled<AnimatorLodTag>(chunkIndex, entity, true);
+                lodTag.ValueRW = true;
             }
         }
     }

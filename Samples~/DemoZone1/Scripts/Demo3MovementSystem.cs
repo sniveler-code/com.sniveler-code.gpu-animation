@@ -1,4 +1,4 @@
-﻿using SnivelerCode.GpuAnimation.Generated;
+using SnivelerCode.GpuAnimation.Generated;
 using SnivelerCode.GpuAnimation.Runtime.Components;
 using Unity.Burst;
 using Unity.Collections;
@@ -11,10 +11,12 @@ namespace SnivelerCode.GpuAnimation.DemoZone3
     [UpdateInGroup(typeof(SimulationSystemGroup))]
     [UpdateAfter(typeof(Demo3CombatDecisionSystem))]
     [UpdateBefore(typeof(Demo3DamageProcessSystem))]
+    [BurstCompile]
     public partial struct Demo3MovementSystem : ISystem
     {
         private EntityQuery _query;
 
+        [BurstCompile]
         public void OnCreate(ref SystemState state)
         {
             _query = new EntityQueryBuilder(Allocator.Temp)
@@ -25,7 +27,6 @@ namespace SnivelerCode.GpuAnimation.DemoZone3
 
             state.RequireForUpdate(_query);
             state.RequireForUpdate<Demo3BattleData>();
-            state.RequireForUpdate<EndSimulationEntityCommandBufferSystem.Singleton>();
         }
 
         [BurstCompile]
@@ -37,7 +38,7 @@ namespace SnivelerCode.GpuAnimation.DemoZone3
             }.ScheduleParallel(_query, state.Dependency);
         }
 
-        [BurstCompile]
+        [BurstCompile(OptimizeFor = OptimizeFor.Performance, FloatMode = FloatMode.Fast, DisableSafetyChecks = true)]
         public partial struct MovementJob : IJobEntity
         {
             public float DeltaTime;
@@ -45,8 +46,9 @@ namespace SnivelerCode.GpuAnimation.DemoZone3
             private void Execute(Entity entity, ref LocalTransform transform, in AnimatorData data,
                 in DynamicBuffer<AnimatorParameterData> @params)
             {
-                if (data.Index != AnimatorGuardWithSword.GreatSwordRun &&
-                    data.Index != AnimatorGuardWithSword.GreatSwordWalk)
+                byte animIdx = data.Index;
+                if (animIdx != AnimatorGuardWithSword.GreatSwordRun &&
+                    animIdx != AnimatorGuardWithSword.GreatSwordWalk)
                 {
                     return;
                 }
@@ -55,9 +57,9 @@ namespace SnivelerCode.GpuAnimation.DemoZone3
                 float3 forwardDirection = math.forward(transform.Rotation);
                 transform.Position +=
                     forwardDirection *
-                    @params[AnimatorParams.GuardWithSword.Speed].Value *
+                    (@params[AnimatorParams.GuardWithSword.Speed].Value *
                     (4f + r1.NextFloat(0.1f, 0.4f)) *
-                    DeltaTime;
+                    DeltaTime);
             }
         }
     }

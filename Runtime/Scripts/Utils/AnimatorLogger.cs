@@ -6,7 +6,7 @@ namespace SnivelerCode.GpuAnimation.Runtime.Utils
 {
     public static class AnimatorLogger
     {
-        public static BurstLogBuilder BurstLog() => new BurstLogBuilder(true);
+        public static BurstLogBuilder BurstLog() => new(true);
 
         [Conditional("SNC_DEBUG_INFO")]
         public static void LogManaged(string message) => UnityEngine.Debug.Log($"[SCGpuAnimator] {message}");

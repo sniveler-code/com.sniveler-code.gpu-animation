@@ -27,22 +27,20 @@ namespace SnivelerCode.GpuAnimation.Runtime.Systems
 
             using var ecb = new EntityCommandBuffer(Allocator.Temp);
             ref var blobData = ref sceneConfig.Blob.Value;
-            var hashesLookup = new NativeHashMap<ulong, uint>(256, Allocator.Temp);
-            for (int i = 0; i < blobData.Hashes.Length; i++)
+            int hashesLength = blobData.Hashes.Length;
+            var hashesLookup = new NativeHashMap<ulong, uint>(math.max(hashesLength, 16), Allocator.Temp);
+            for (int i = 0; i < hashesLength; i++)
             {
                 hashesLookup[blobData.Hashes[i]] = blobData.Offsets[i];
             }
 
             int entityCount = 0;
-            var updatedEntities = new NativeHashMap<Entity, uint>(256, Allocator.Temp);
-            foreach ((RefRW<BlobAnimatorData> data, Entity entity) in SystemAPI.Query<RefRW<BlobAnimatorData>>()
-                         .WithOptions(EntityQueryOptions.IncludePrefab | EntityQueryOptions.IncludeDisabledEntities)
-                         .WithEntityAccess())
+            foreach (var data in SystemAPI.Query<RefRW<BlobAnimatorData>>()
+                         .WithOptions(EntityQueryOptions.IncludePrefab | EntityQueryOptions.IncludeDisabledEntities))
             {
                 ulong matricesHash = data.ValueRO.Value.Value.MatricesHash;
-                if (!hashesLookup.ContainsKey(matricesHash)) continue;
-                data.ValueRW.Offset = hashesLookup[matricesHash];
-                updatedEntities.Add(entity, hashesLookup[matricesHash]);
+                if (!hashesLookup.TryGetValue(matricesHash, out uint offset)) continue;
+                data.ValueRW.Offset = offset;
                 entityCount++;
             }
 
@@ -50,12 +48,12 @@ namespace SnivelerCode.GpuAnimation.Runtime.Systems
             AnimatorLogger.LogManaged($"Entity Updated: {entityCount}");
 
             int lodsCount = 0;
+            var defaultColor = new SnivelerMaterialBaseColor {Value = new float4(1f, 1f, 1f, 1f)};
             foreach ((RefRO<MeshLODComponent> _, Entity entity) in SystemAPI.Query<RefRO<MeshLODComponent>>()
                          .WithOptions(EntityQueryOptions.IncludePrefab | EntityQueryOptions.IncludeDisabledEntities)
                          .WithEntityAccess())
             {
-                ecb.AddComponent(entity, new SnivelerMaterialBaseColor {Value = new float4(1, 1, 1, 1)});
-
+                ecb.AddComponent(entity, defaultColor);
                 ecb.AddComponent<AnimatorLodTag>(entity);
                 ecb.SetComponentEnabled<AnimatorLodTag>(entity, false);
                 ecb.AddComponent<SnivelerInstanceID>(entity);
@@ -67,7 +65,6 @@ namespace SnivelerCode.GpuAnimation.Runtime.Systems
 
             ecb.Playback(state.EntityManager);
             hashesLookup.Dispose();
-            updatedEntities.Dispose();
         }
     }
 }

@@ -1,6 +1,7 @@
 ﻿using SnivelerCode.GpuAnimation.Runtime.Components;
 using SnivelerCode.GpuAnimation.Runtime.Utils;
 using Unity.Collections;
+using Unity.Collections.LowLevel.Unsafe;
 using Unity.Entities;
 using Unity.Mathematics;
 using UnityEngine;
@@ -17,7 +18,7 @@ namespace SnivelerCode.GpuAnimation.Runtime.Systems
             RequireForUpdate<SceneAnimatorConfigData>();
         }
 
-        protected override void OnStartRunning()
+        protected override unsafe void OnStartRunning()
         {
             var configEntity = SystemAPI.GetSingletonEntity<SceneAnimatorConfigData>();
             var config = SystemAPI.GetComponent<SceneAnimatorConfigData>(configEntity);
@@ -29,14 +30,14 @@ namespace SnivelerCode.GpuAnimation.Runtime.Systems
             {
                 int lengthLbs = blobData.MatricesLbs.Length;
                 _gpuBufferLbs = new GraphicsBuffer(GraphicsBuffer.Target.Structured, lengthLbs, 48);
-                var tempArrayLbs = new NativeArray<float3x4>(lengthLbs, Allocator.Temp);
-                for (int i = 0; i < lengthLbs; i++)
-                {
-                    tempArrayLbs[i] = blobData.MatricesLbs[i];
-                }
 
-                _gpuBufferLbs.SetData(tempArrayLbs);
-                tempArrayLbs.Dispose();
+                var nativeView = NativeArrayUnsafeUtility.ConvertExistingDataToNativeArray<float3x4>(
+                    blobData.MatricesLbs.GetUnsafePtr(), lengthLbs, Allocator.None);
+#if ENABLE_UNITY_COLLECTIONS_CHECKS
+                NativeArrayUnsafeUtility.SetAtomicSafetyHandle(ref nativeView,
+                    AtomicSafetyHandle.GetTempMemoryHandle());
+#endif
+                _gpuBufferLbs.SetData(nativeView);
 
                 if (_gpuBufferLbs == null || !_gpuBufferLbs.IsValid()) return;
                 Shader.SetGlobalBuffer(AnimatorUtils.AnimBufferLbs, _gpuBufferLbs);

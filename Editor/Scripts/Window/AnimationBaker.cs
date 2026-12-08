@@ -1,8 +1,7 @@
-﻿#if UNITY_EDITOR
+#if UNITY_EDITOR
 
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using SnivelerCode.GpuAnimation.Runtime.Components;
 using SnivelerCode.GpuAnimation.Runtime.Utils;
 using Unity.Mathematics;
@@ -10,7 +9,6 @@ using UnityEditor;
 using UnityEditor.Animations;
 using UnityEngine;
 using UnityEngine.Animations;
-
 using UnityEngine.Playables;
 using Object = UnityEngine.Object;
 
@@ -24,10 +22,39 @@ namespace SnivelerCode.GpuAnimation.Editor.Window
     {
         public AnimationBakeResult BakeAnimations(PrefabInstance instance)
         {
+            var enabledAnimations = new List<ClipInstance>(instance.Clips.Count);
+            var enabledStateMap = new Dictionary<string, int>(instance.Clips.Count);
+            for (int i = 0; i < instance.Clips.Count; i++)
+            {
+                var clip = instance.Clips[i];
+                if (!clip.Enable) continue;
+                enabledAnimations.Add(clip);
+                enabledStateMap[clip.StateName] = enabledAnimations.Count;
+            }
+
+            AnimatorStateMachine stateMachine = instance.Animator.layers[0].stateMachine;
+            var stateLookup = new Dictionary<string, AnimatorState>(stateMachine.states.Length);
+            for (int i = 0; i < stateMachine.states.Length; i++)
+            {
+                var st = stateMachine.states[i].state;
+                if (st != null) stateLookup[st.name] = st;
+            }
+
+            int masterBoneCount = instance.MasterBones.Length;
+            int totalEstimatedFrames = 1;
+            for (int i = 0; i < enabledAnimations.Count; i++)
+            {
+                var clip = enabledAnimations[i];
+                if (stateLookup.TryGetValue(clip.StateName, out var st) && st.motion is AnimationClip ac)
+                {
+                    totalEstimatedFrames += (ushort) (ac.length * clip.Fps);
+                }
+            }
+
             var result = new AnimationBakeResult
             {
-                BakedMatricesLbs = new List<float3x4>(),
-                Animations = new List<MonoBlobAnimator>
+                BakedMatricesLbs = new List<float3x4>(totalEstimatedFrames * masterBoneCount),
+                Animations = new List<MonoBlobAnimator>(enabledAnimations.Count + 1)
                 {
                     new()
                     {
@@ -42,222 +69,159 @@ namespace SnivelerCode.GpuAnimation.Editor.Window
                 Errors = new List<string>()
             };
 
-            for (int boneIndex = 0; boneIndex < instance.MasterBones.Length; boneIndex++)
+            Matrix4x4 sourceWorldToLocal = instance.Source.transform.worldToLocalMatrix;
+            for (int boneIndex = 0; boneIndex < masterBoneCount; boneIndex++)
             {
                 Transform bone = instance.MasterBones[boneIndex];
                 Matrix4x4 bindpose = instance.MasterBindposes[boneIndex];
-                Matrix4x4 localBoneMatrix = instance.Source.transform.worldToLocalMatrix * bone.localToWorldMatrix;
-                Matrix4x4 finalMatrix = localBoneMatrix * bindpose;
+                Matrix4x4 finalMatrix = (sourceWorldToLocal * bone.localToWorldMatrix) * bindpose;
                 result.BakedMatricesLbs.Add(finalMatrix.Compress());
             }
 
-            AnimatorStateMachine stateMachine = instance.Animator.layers[0].stateMachine;
-            List<ClipInstance> enabledAnimations =
-                (from clip in instance.Clips where clip.Enable select clip).ToList();
-
             GameObject clonedPrefab = Object.Instantiate(instance.Source);
-
-            var clonedRenderers = clonedPrefab.GetComponentsInChildren<SkinnedMeshRenderer>();
-            foreach (var r in clonedRenderers) r.updateWhenOffscreen = true;
-            if (clonedRenderers.Length > 0) result.MaxBounds = clonedRenderers[0].localBounds;
-
-            // setup animator
-            string lodAssetPath = AssetDatabase.GetAssetPath(instance.Lods[0].Skins[0].sharedMesh);
-            if (!clonedPrefab.TryGetComponent(out Animator animatorComponent))
-                animatorComponent = clonedPrefab.AddComponent<Animator>();
-
-            Object[] allSubAssets = AssetDatabase.LoadAllAssetsAtPath(lodAssetPath);
-            Avatar extractedAvatar = allSubAssets.OfType<Avatar>().FirstOrDefault();
-            if (extractedAvatar == null)
+            try
             {
-                ModelImporter modelImporter = AssetImporter.GetAtPath(lodAssetPath) as ModelImporter;
-                if (modelImporter != null && modelImporter.avatarSetup == ModelImporterAvatarSetup.CopyFromOther)
+                var clonedRenderers = clonedPrefab.GetComponentsInChildren<SkinnedMeshRenderer>();
+                for (int i = 0; i < clonedRenderers.Length; i++) clonedRenderers[i].updateWhenOffscreen = true;
+                if (clonedRenderers.Length > 0) result.MaxBounds = clonedRenderers[0].localBounds;
+
+                string lodAssetPath = AssetDatabase.GetAssetPath(instance.Lods[0].Skins[0].sharedMesh);
+                if (!clonedPrefab.TryGetComponent(out Animator animatorComponent))
+                    animatorComponent = clonedPrefab.AddComponent<Animator>();
+
+                Avatar extractedAvatar = null;
+                Object[] allSubAssets = AssetDatabase.LoadAllAssetsAtPath(lodAssetPath);
+                for (int i = 0; i < allSubAssets.Length; i++)
                 {
-                    extractedAvatar = modelImporter.sourceAvatar;
+                    if (allSubAssets[i] is Avatar avatar)
+                    {
+                        extractedAvatar = avatar;
+                        break;
+                    }
                 }
-            }
 
-            if (extractedAvatar == null) throw new Exception("Avatar not found in the mesh asset.");
-
-            animatorComponent.avatar = extractedAvatar;
-            animatorComponent.applyRootMotion = false;
-            animatorComponent.cullingMode = AnimatorCullingMode.AlwaysAnimate;
-
-            var tempController = new AnimatorController();
-            tempController.AddLayer("Base Layer");
-            animatorComponent.runtimeAnimatorController = tempController;
-
-            Transform[] clonedMasterBones = new Transform[instance.MasterBones.Length];
-            Transform[] allClonedTransforms = clonedPrefab.GetComponentsInChildren<Transform>();
-            for (int i = 0; i < instance.MasterBones.Length; i++)
-            {
-                clonedMasterBones[i] = allClonedTransforms
-                    .FirstOrDefault(t => t.name == instance.MasterBones[i].name);
-            }
-
-            foreach (ClipInstance clip in enabledAnimations)
-            {
-                ChildAnimatorState animatorState = stateMachine.states
-                    .FirstOrDefault(s => s.state.name == clip.StateName);
-
-                var animationClip = (AnimationClip) animatorState.state.motion;
-                ushort frameCount = (ushort) (animationClip.length * clip.Fps);
-                var materialAnimation = new MonoBlobAnimator
+                if (extractedAvatar == null)
                 {
-                    FPS = (byte) clip.Fps,
-                    Frames = frameCount,
-                    Start = (uint) result.BakedMatricesLbs.Count,
-                    Loop = animationClip.isLooping,
-                    Speed = animatorState.state.speed,
-                    Transitions = new List<MonoBlobTransition>(),
-                    Name = CodeGenerator.ToCamelCase(animationClip.name)
-                };
+                    ModelImporter modelImporter = AssetImporter.GetAtPath(lodAssetPath) as ModelImporter;
+                    if (modelImporter != null && modelImporter.avatarSetup == ModelImporterAvatarSetup.CopyFromOther)
+                    {
+                        extractedAvatar = modelImporter.sourceAvatar;
+                    }
+                }
 
-                clonedPrefab.transform.position = Vector3.zero;
-                clonedPrefab.transform.rotation = Quaternion.identity;
+                if (extractedAvatar == null) throw new Exception("Avatar not found in the mesh asset.");
 
-                animatorComponent.runtimeAnimatorController = null;
+                animatorComponent.avatar = extractedAvatar;
                 animatorComponent.applyRootMotion = false;
                 animatorComponent.cullingMode = AnimatorCullingMode.AlwaysAnimate;
+                animatorComponent.runtimeAnimatorController = null;
 
-                PlayableGraph graph = PlayableGraph.Create("BakeGraph");
-                graph.SetTimeUpdateMode(DirectorUpdateMode.Manual);
-
-                var output = AnimationPlayableOutput.Create(graph, "Animation", animatorComponent);
-                var clipPlayable = AnimationClipPlayable.Create(graph, animationClip);
-                clipPlayable.Pause();
-                Playable finalPlayable = clipPlayable;
-#if SNC_USE_RIGGING
-                var rigBuilder = clonedPrefab.GetComponent<RigBuilder>();
-
-                if (rigBuilder != null && rigBuilder.enabled)
+                Transform[] allClonedTransforms = clonedPrefab.GetComponentsInChildren<Transform>();
+                var clonedTransformMap = new Dictionary<string, Transform>(allClonedTransforms.Length);
+                for (int i = 0; i < allClonedTransforms.Length; i++)
                 {
-                    rigBuilder.StartPreview();
-                    finalPlayable = rigBuilder.BuildPreviewGraph(graph, clipPlayable);
+                    var t = allClonedTransforms[i];
+                    clonedTransformMap.TryAdd(t.name, t);
                 }
-#endif
-                output.SetSourcePlayable(finalPlayable);
-                graph.Play();
 
-                for (int frame = 0; frame < frameCount; frame++)
+                Transform[] clonedMasterBones = new Transform[masterBoneCount];
+                for (int i = 0; i < masterBoneCount; i++)
                 {
-                    float time = frame * (1f / clip.Fps);
-                    float dt = frame == 0 ? 0f : 1f / clip.Fps;
-                    clipPlayable.SetTime(time);
-#if SNC_USE_RIGGING
-                    if (rigBuilder != null && rigBuilder.enabled) rigBuilder.UpdatePreviewGraph(graph);
-#endif
-                    graph.Evaluate(dt);
+                    clonedTransformMap.TryGetValue(instance.MasterBones[i].name, out clonedMasterBones[i]);
+                }
 
-                    foreach (var r in clonedRenderers) result.MaxBounds.Encapsulate(r.localBounds);
-                    Vector3 lossyScale = clonedPrefab.transform.lossyScale;
-                    Matrix4x4 scaleMatrix = ScaleMatrix(lossyScale);
+                for (int cIdx = 0; cIdx < enabledAnimations.Count; cIdx++)
+                {
+                    ClipInstance clip = enabledAnimations[cIdx];
+                    if (!stateLookup.TryGetValue(clip.StateName, out AnimatorState state)) continue;
 
-                    Matrix4x4 rootMatrix = Matrix4x4.identity;
-                    Matrix4x4 stripMatrix = rootMatrix.inverse;
-                    for (int boneIndex = 0; boneIndex < clonedMasterBones.Length; boneIndex++)
+                    var animationClip = (AnimationClip) state.motion;
+                    ushort frameCount = (ushort) (animationClip.length * clip.Fps);
+                    var materialAnimation = new MonoBlobAnimator
                     {
-                        Transform bone = clonedMasterBones[boneIndex];
-                        Matrix4x4 bindpose = instance.MasterBindposes[boneIndex];
+                        FPS = (byte) clip.Fps,
+                        Frames = frameCount,
+                        Start = (uint) result.BakedMatricesLbs.Count,
+                        Loop = animationClip.isLooping,
+                        Speed = state.speed,
+                        Transitions = new List<MonoBlobTransition>(),
+                        Name = CodeGenerator.ToCamelCase(animationClip.name)
+                    };
 
-                        Matrix4x4 localBoneMatrix = stripMatrix * bone.localToWorldMatrix;
-                        Matrix4x4 matrix = localBoneMatrix * bindpose * scaleMatrix;
+                    clonedPrefab.transform.SetPositionAndRotation(Vector3.zero, Quaternion.identity);
 
-                        result.BakedMatricesLbs.Add(matrix.Compress());
+                    PlayableGraph graph = PlayableGraph.Create("BakeGraph");
+                    graph.SetTimeUpdateMode(DirectorUpdateMode.Manual);
+
+                    var output = AnimationPlayableOutput.Create(graph, "Animation", animatorComponent);
+                    var clipPlayable = AnimationClipPlayable.Create(graph, animationClip);
+                    clipPlayable.Pause();
+                    Playable finalPlayable = clipPlayable;
+#if SNC_USE_RIGGING
+                    var rigBuilder = clonedPrefab.GetComponent<RigBuilder>();
+                    if (rigBuilder != null && rigBuilder.enabled)
+                    {
+                        rigBuilder.StartPreview();
+                        finalPlayable = rigBuilder.BuildPreviewGraph(graph, clipPlayable);
                     }
-
-                    SceneView.RepaintAll();
-                }
-#if SNC_USE_RIGGING
-                if (rigBuilder != null && rigBuilder.enabled) rigBuilder.StopPreview();
 #endif
-                if (graph.IsValid()) graph.Destroy();
-                result.Animations.Add(materialAnimation);
-            }
+                    output.SetSourcePlayable(finalPlayable);
+                    graph.Play();
 
-            // cache params
-            var parameterIndices = new Dictionary<string, int>();
-            for (int p = 0; p < instance.Animator.parameters.Length; p++)
-            {
-                parameterIndices[instance.Animator.parameters[p].name] = p;
-            }
+                    float invFps = 1f / clip.Fps;
+                    Matrix4x4 scaleMatrix = ScaleMatrix(clonedPrefab.transform.lossyScale);
 
-            var anyStateTransitionsData =
-                new List<(MonoBlobTransition blob, bool canTransitionToSelf, int targetIndex)>();
-            foreach (AnimatorStateTransition anyTransition in stateMachine.anyStateTransitions)
-            {
-                ClipInstance targetInstance = enabledAnimations
-                    .FirstOrDefault(x => x.StateName == anyTransition.destinationState.name);
-
-                if (targetInstance == null) continue;
-                int targetIndex = enabledAnimations.IndexOf(targetInstance) + 1;
-
-                var conditions = new List<MonoBlobCondition>(anyTransition.conditions.Length);
-                foreach (var cond in anyTransition.conditions)
-                {
-                    if (parameterIndices.TryGetValue(cond.parameter, out int paramIndex))
+                    for (int frame = 0; frame < frameCount; frame++)
                     {
-                        conditions.Add(new MonoBlobCondition
+                        float time = frame * invFps;
+                        float dt = frame == 0 ? 0f : invFps;
+                        clipPlayable.SetTime(time);
+#if SNC_USE_RIGGING
+                        if (rigBuilder != null && rigBuilder.enabled) rigBuilder.UpdatePreviewGraph(graph);
+#endif
+                        graph.Evaluate(dt);
+
+                        for (int r = 0; r < clonedRenderers.Length; r++)
                         {
-                            Mode = (byte) cond.mode,
-                            Threshold = cond.threshold,
-                            Parameter = paramIndex
-                        });
+                            result.MaxBounds.Encapsulate(clonedRenderers[r].localBounds);
+                        }
+
+                        for (int boneIndex = 0; boneIndex < masterBoneCount; boneIndex++)
+                        {
+                            Transform bone = clonedMasterBones[boneIndex];
+                            Matrix4x4 matrix = bone.localToWorldMatrix * (instance.MasterBindposes[boneIndex] * scaleMatrix);
+                            result.BakedMatricesLbs.Add(matrix.Compress());
+                        }
                     }
+#if SNC_USE_RIGGING
+                    if (rigBuilder != null && rigBuilder.enabled) rigBuilder.StopPreview();
+#endif
+                    if (graph.IsValid()) graph.Destroy();
+                    result.Animations.Add(materialAnimation);
                 }
 
-                var blobTransition = new MonoBlobTransition
+                SceneView.RepaintAll();
+
+                var parameterIndices = new Dictionary<string, int>(instance.Animator.parameters.Length);
+                for (int p = 0; p < instance.Animator.parameters.Length; p++)
                 {
-                    Index = (byte) targetIndex,
-                    Start = 0,
-                    Conditions = conditions
-                };
-
-                anyStateTransitionsData.Add((blobTransition, anyTransition.canTransitionToSelf, targetIndex));
-            }
-
-            // bake transitions
-            for (int j = 0; j < enabledAnimations.Count; ++j)
-            {
-                ClipInstance clip = enabledAnimations[j];
-                ChildAnimatorState animatorState = stateMachine.states
-                    .FirstOrDefault(s => s.state.name == clip.StateName);
-
-                var animationClip = (AnimationClip) animatorState.state.motion;
-                ushort frameCount = (ushort) (animationClip.length * clip.Fps);
-
-                int currentAnimIndex = j + 1;
-                MonoBlobAnimator baseAnimation = result.Animations[currentAnimIndex];
-
-                foreach (var anyData in anyStateTransitionsData)
-                {
-                    if (!anyData.canTransitionToSelf && anyData.targetIndex == currentAnimIndex)
-                    {
-                        continue;
-                    }
-
-                    baseAnimation.Transitions.Add(anyData.blob);
+                    parameterIndices[instance.Animator.parameters[p].name] = p;
                 }
 
-                foreach (AnimatorStateTransition transition in animatorState.state.transitions)
+                var anyStateTransitionsData =
+                    new List<(MonoBlobTransition blob, bool canTransitionToSelf, int targetIndex)>(
+                        stateMachine.anyStateTransitions.Length);
+
+                for (int i = 0; i < stateMachine.anyStateTransitions.Length; i++)
                 {
-                    ClipInstance targetInstance =
-                        enabledAnimations.FirstOrDefault(x => x.StateName == transition.destinationState.name);
-                    if (targetInstance == null) continue;
+                    AnimatorStateTransition anyTransition = stateMachine.anyStateTransitions[i];
+                    if (anyTransition.destinationState == null) continue;
+                    if (!enabledStateMap.TryGetValue(anyTransition.destinationState.name, out int targetIndex)) continue;
 
-                    int targetIndex = enabledAnimations.IndexOf(targetInstance) + 1;
-
-                    // has exit time
-                    ushort startFrame = 0;
-                    if (transition.hasExitTime)
+                    var conditions = new List<MonoBlobCondition>(anyTransition.conditions.Length);
+                    for (int c = 0; c < anyTransition.conditions.Length; c++)
                     {
-                        startFrame = (ushort) (frameCount - 3);
-                    }
-
-                    // collect conditions
-                    var conditions = new List<MonoBlobCondition>(transition.conditions.Length);
-                    foreach (var cond in transition.conditions)
-                    {
+                        var cond = anyTransition.conditions[c];
                         if (parameterIndices.TryGetValue(cond.parameter, out int paramIndex))
                         {
                             conditions.Add(new MonoBlobCondition
@@ -269,17 +233,79 @@ namespace SnivelerCode.GpuAnimation.Editor.Window
                         }
                     }
 
-                    // add transition
-                    result.Animations[j + 1].Transitions.Add(new MonoBlobTransition
+                    var blobTransition = new MonoBlobTransition
                     {
                         Index = (byte) targetIndex,
-                        Start = startFrame,
+                        Start = 0,
                         Conditions = conditions
-                    });
+                    };
+
+                    anyStateTransitionsData.Add((blobTransition, anyTransition.canTransitionToSelf, targetIndex));
+                }
+
+                for (int j = 0; j < enabledAnimations.Count; ++j)
+                {
+                    ClipInstance clip = enabledAnimations[j];
+                    if (!stateLookup.TryGetValue(clip.StateName, out AnimatorState state)) continue;
+
+                    var animationClip = (AnimationClip) state.motion;
+                    ushort frameCount = (ushort) (animationClip.length * clip.Fps);
+
+                    int currentAnimIndex = j + 1;
+                    MonoBlobAnimator baseAnimation = result.Animations[currentAnimIndex];
+
+                    for (int a = 0; a < anyStateTransitionsData.Count; a++)
+                    {
+                        var anyData = anyStateTransitionsData[a];
+                        if (!anyData.canTransitionToSelf && anyData.targetIndex == currentAnimIndex)
+                        {
+                            continue;
+                        }
+
+                        baseAnimation.Transitions.Add(anyData.blob);
+                    }
+
+                    for (int t = 0; t < state.transitions.Length; t++)
+                    {
+                        AnimatorStateTransition transition = state.transitions[t];
+                        if (transition.destinationState == null) continue;
+                        if (!enabledStateMap.TryGetValue(transition.destinationState.name, out int targetIndex)) continue;
+
+                        ushort startFrame = 0;
+                        if (transition.hasExitTime)
+                        {
+                            startFrame = (ushort) math.max(0, frameCount - 3);
+                        }
+
+                        var conditions = new List<MonoBlobCondition>(transition.conditions.Length);
+                        for (int c = 0; c < transition.conditions.Length; c++)
+                        {
+                            var cond = transition.conditions[c];
+                            if (parameterIndices.TryGetValue(cond.parameter, out int paramIndex))
+                            {
+                                conditions.Add(new MonoBlobCondition
+                                {
+                                    Mode = (byte) cond.mode,
+                                    Threshold = cond.threshold,
+                                    Parameter = paramIndex
+                                });
+                            }
+                        }
+
+                        baseAnimation.Transitions.Add(new MonoBlobTransition
+                        {
+                            Index = (byte) targetIndex,
+                            Start = startFrame,
+                            Conditions = conditions
+                        });
+                    }
                 }
             }
+            finally
+            {
+                if (clonedPrefab != null) Object.DestroyImmediate(clonedPrefab);
+            }
 
-            Object.DestroyImmediate(clonedPrefab);
             return result;
         }
 

@@ -1,9 +1,6 @@
-﻿using System;
+using System;
 using SnivelerCode.GpuAnimation.Editor.Utils;
 using SnivelerCode.GpuAnimation.Runtime.Authoring;
-using SnivelerCode.GpuAnimation.Runtime.Utils;
-using Unity.Collections;
-using Unity.Mathematics;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
@@ -15,6 +12,7 @@ namespace SnivelerCode.GpuAnimation.Editor
     public static class PrefabModeObserver
     {
         private static GraphicsBuffer _gpuBufferLbs;
+        private static MaterialPropertyBlock _sharedPropertyBlock;
 
         static PrefabModeObserver()
         {
@@ -29,26 +27,22 @@ namespace SnivelerCode.GpuAnimation.Editor
         private static void OnPrefabStageOpened(PrefabStage prefabStage)
         {
             GameObject root = prefabStage.prefabContentsRoot;
+            if (root == null) return;
+
             var animator = root.GetComponent<AnimatorAuthoring>();
-            if (animator == null) return;
+            if (animator == null || animator.Matrices == null || animator.Matrices.MatricesLbs == null) return;
 
             TogglePropertyBlock(animator, 1f);
 
-            if (animator.Matrices.MatricesLbs.Length > 0)
+            var matrices = animator.Matrices.MatricesLbs;
+            int lengthLbs = matrices.Length;
+            if (lengthLbs > 0)
             {
-                int lengthLbs = animator.Matrices.MatricesLbs.Length;
+                _gpuBufferLbs?.Dispose();
                 _gpuBufferLbs = new GraphicsBuffer(GraphicsBuffer.Target.Structured, lengthLbs, 48);
+                _gpuBufferLbs.SetData(matrices);
 
-                var tempArrayLbs = new NativeArray<float3x4>(lengthLbs, Allocator.Temp);
-                for (int i = 0; i < lengthLbs; i++)
-                {
-                    tempArrayLbs[i] = animator.Matrices.MatricesLbs[i];
-                }
-
-                _gpuBufferLbs.SetData(tempArrayLbs);
-                tempArrayLbs.Dispose();
-
-                if (_gpuBufferLbs == null || !_gpuBufferLbs.IsValid()) return;
+                if (!_gpuBufferLbs.IsValid()) return;
                 Shader.SetGlobalBuffer(RuntimeAnimatorUtils.AnimBufferLbs, _gpuBufferLbs);
             }
         }
@@ -70,20 +64,23 @@ namespace SnivelerCode.GpuAnimation.Editor
             }
 
             GameObject root = prefabStage.prefabContentsRoot;
+            if (root == null) return;
+
             var animator = root.GetComponent<AnimatorAuthoring>();
             if (animator == null) return;
-            TogglePropertyBlock(animator, 0);
+            TogglePropertyBlock(animator, 0f);
         }
 
         private static void TogglePropertyBlock(AnimatorAuthoring animator, float value)
         {
+            _sharedPropertyBlock ??= new MaterialPropertyBlock();
             var renderers = animator.GetComponentsInChildren<Renderer>(true);
-            foreach (var r in renderers)
+            for (int i = 0; i < renderers.Length; i++)
             {
-                var propertyBlock = new MaterialPropertyBlock();
-                r.GetPropertyBlock(propertyBlock);
-                propertyBlock.SetFloat(AnimatorShaderProperty.InstanceID, value);
-                r.SetPropertyBlock(propertyBlock);
+                var renderer = renderers[i];
+                renderer.GetPropertyBlock(_sharedPropertyBlock);
+                _sharedPropertyBlock.SetFloat(AnimatorShaderProperty.InstanceID, value);
+                renderer.SetPropertyBlock(_sharedPropertyBlock);
             }
         }
 

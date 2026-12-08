@@ -1,4 +1,4 @@
-﻿#ifndef SNIVELER_SG_WRAPPER_INCLUDED
+#ifndef SNIVELER_SG_WRAPPER_INCLUDED
 #define SNIVELER_SG_WRAPPER_INCLUDED
 
 #include "SnivelerAnimationCore.hlsl"
@@ -19,7 +19,6 @@ void ApplySnivelerAnimation_float(
     OutTangentOS = TangentOS;
 
     #if defined(SHADER_STAGE_VERTEX)
-
     #if !defined(SHADERGRAPH_PREVIEW)
     ApplySnivelerGPUAnimation(
         OutPositionOS,
@@ -30,8 +29,7 @@ void ApplySnivelerAnimation_float(
         (uint)InstanceID
     );
     #endif
-
     #endif
 }
 
-#endif // SNIVELER_SG_WRAPPER_INCLUDED
+#endif

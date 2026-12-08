@@ -4,11 +4,13 @@ using Unity.Entities;
 using Unity.Mathematics;
 using Unity.Transforms;
 using SnivelerCode.GpuAnimation.Runtime.Components;
+using Unity.Collections.LowLevel.Unsafe;
 using Unity.Jobs;
 
 namespace SnivelerCode.GpuAnimation.Runtime.Systems
 {
     [UpdateBefore(typeof(TransformSystemGroup))]
+    [BurstCompile]
     public partial struct AnimatorProcessSystem : ISystem
     {
         private EntityQuery _query;
@@ -46,7 +48,7 @@ namespace SnivelerCode.GpuAnimation.Runtime.Systems
         [BurstCompile]
         public void OnUpdate(ref SystemState state)
         {
-            var bufferData = SystemAPI.GetSingleton<DoubleBufferData>();
+            ref var bufferData = ref SystemAPI.GetSingletonRW<DoubleBufferData>().ValueRW;
             var indexState = SystemAPI.GetSingleton<AnimatorIndexState>();
 
             int requiredCapacity = indexState.Value;
@@ -58,10 +60,12 @@ namespace SnivelerCode.GpuAnimation.Runtime.Systems
                 bufferData.Handle1.Complete();
 
                 int newCapacity = math.max(requiredCapacity, 256);
-                newCapacity = (int) (newCapacity * 1.5f);
+                newCapacity = math.ceilpow2(newCapacity);
 
-                var newArray0 = new NativeArray<GpuInstanceAnimState>(newCapacity, Allocator.Persistent);
-                var newArray1 = new NativeArray<GpuInstanceAnimState>(newCapacity, Allocator.Persistent);
+                var newArray0 = new NativeArray<GpuInstanceAnimState>(newCapacity, Allocator.Persistent,
+                    NativeArrayOptions.UninitializedMemory);
+                var newArray1 = new NativeArray<GpuInstanceAnimState>(newCapacity, Allocator.Persistent,
+                    NativeArrayOptions.UninitializedMemory);
 
                 if (bufferData.Array0.IsCreated)
                 {
@@ -81,7 +85,9 @@ namespace SnivelerCode.GpuAnimation.Runtime.Systems
             }
 
             bufferData.WriteIndex = 1 - bufferData.WriteIndex;
-            var currentArray = bufferData.WriteIndex == 0 ? bufferData.Array0 : bufferData.Array1;
+            bool writeZero = bufferData.WriteIndex == 0;
+            var currentArray = writeZero ? bufferData.Array0 : bufferData.Array1;
+            var prevWriteHandle = writeZero ? bufferData.Handle0 : bufferData.Handle1;
 
             var job = new AnimatorUpdateJob
             {
@@ -89,17 +95,16 @@ namespace SnivelerCode.GpuAnimation.Runtime.Systems
                 GpuStateArray = currentArray
             };
 
-            var handle = job.ScheduleParallel(_query, state.Dependency);
+            var combinedDep = JobHandle.CombineDependencies(state.Dependency, prevWriteHandle);
+            var handle = job.ScheduleParallel(_query, combinedDep);
             state.Dependency = handle;
 
-            if (bufferData.WriteIndex == 0) bufferData.Handle0 = handle;
+            if (writeZero) bufferData.Handle0 = handle;
             else bufferData.Handle1 = handle;
-
-            SystemAPI.SetSingleton(bufferData);
         }
 
         [BurstCompile(OptimizeFor = OptimizeFor.Performance, FloatMode = FloatMode.Fast, DisableSafetyChecks = true)]
-        private partial struct AnimatorUpdateJob : IJobEntity
+        private unsafe partial struct AnimatorUpdateJob : IJobEntity
         {
             public float DeltaTime;
             [NativeDisableParallelForRestriction] public NativeArray<GpuInstanceAnimState> GpuStateArray;
@@ -107,89 +112,105 @@ namespace SnivelerCode.GpuAnimation.Runtime.Systems
             private void Execute(in AnimatorGpuIndex gpuIndex, ref AnimatorData anim, in BlobAnimatorData blob,
                 DynamicBuffer<AnimatorParameterData> @params)
             {
-                // PHASE 1: GAMEPLAY LOGIC
                 ref var blobAnimator = ref blob.Value.Value;
                 ref var animA = ref blobAnimator.Animations[anim.Index];
-                anim.Time += DeltaTime;
+                float newTime = anim.Time + DeltaTime;
 
                 float fpsA = animA.Fps * animA.Speed;
-                float durationA = animA.Frames / fpsA;
+                float rcpFpsA = math.rcp(fpsA);
+                float durationA = animA.Frames * rcpFpsA;
 
-                float loopedTime = math.fmod(anim.Time, durationA);
-                float clampedTime = math.min(anim.Time, durationA - 0.001f);
+                float loopedTime = newTime - math.floor(newTime * math.rcp(durationA)) * durationA;
+                float clampedTime = math.min(newTime, durationA - 0.001f);
                 anim.Time = math.select(clampedTime, loopedTime, animA.Loop);
 
                 float floatFrameA = anim.Time * fpsA;
+                ushort curFrame = (ushort) floatFrameA;
                 anim.PrevFrame = anim.Frame;
-                anim.Frame = (ushort) floatFrameA;
+                anim.Frame = curFrame;
 
-                if (animA.Transitions.Length > 0)
+                int transitionsCount = animA.Transitions.Length;
+                if (transitionsCount > 0)
                 {
                     int paramCount = @params.Length;
-                    bool hasParams = paramCount > 0;
-                    for (int i = 0; i < animA.Transitions.Length; i++)
+                    float* paramsPtr = (float*) @params.GetUnsafePtr();
+                    uint animatorTriggerMask = blobAnimator.TriggerMask;
+
+                    for (int i = 0; i < transitionsCount; i++)
                     {
                         ref var transition = ref animA.Transitions[i];
-                        bool conditionsMet = anim.Frame >= transition.Start;
+                        if (curFrame < transition.Start) continue;
+
+                        int condCount = transition.Conditions.Length;
+                        bool conditionsMet = true;
                         uint triggerResetMask = 0;
 
-                        for (int c = 0; c < transition.Conditions.Length; c++)
+                        for (int c = 0; c < condCount; c++)
                         {
                             ref var condition = ref transition.Conditions[c];
                             int paramIndex = condition.Parameter;
-                            bool validParam = paramIndex < paramCount;
-                            int safeIndex = math.select(0, paramIndex, validParam);
-                            float pValue = hasParams ? @params[safeIndex].Value : 0f;
+                            if ((uint) paramIndex >= (uint) paramCount)
+                            {
+                                conditionsMet = false;
+                                break;
+                            }
 
+                            float pValue = paramsPtr[paramIndex];
                             byte mode = condition.Mode;
-                            float diff = math.abs(pValue - condition.Threshold);
-                            bool isMet = validParam & (
+                            float threshold = condition.Threshold;
+                            float diff = math.abs(pValue - threshold);
+
+                            bool isMet =
                                 (mode == 1 & pValue > 0.5f) |
                                 (mode == 2 & pValue < 0.5f) |
-                                (mode == 3 & pValue > condition.Threshold) |
-                                (mode == 4 & pValue < condition.Threshold) |
+                                (mode == 3 & pValue > threshold) |
+                                (mode == 4 & pValue < threshold) |
                                 (mode == 6 & diff < 1e-5f) |
-                                (mode == 7 & diff >= 1e-5f)
-                            );
+                                (mode == 7 & diff >= 1e-5f);
 
-                            conditionsMet &= isMet;
+                            if (!isMet)
+                            {
+                                conditionsMet = false;
+                                break;
+                            }
+
                             uint maskBit = 1u << paramIndex;
                             triggerResetMask |= math.select(0u, maskBit, mode == 1);
                         }
 
                         if (conditionsMet)
                         {
-                            uint actualTriggers = triggerResetMask & blobAnimator.TriggerMask;
+                            uint actualTriggers = triggerResetMask & animatorTriggerMask;
                             while (actualTriggers != 0)
                             {
                                 int bitIndex = math.tzcnt(actualTriggers);
-                                @params[bitIndex] = new AnimatorParameterData {Value = 0.0f};
-                                actualTriggers &= ~(1u << bitIndex);
+                                paramsPtr[bitIndex] = 0.0f;
+                                actualTriggers &= actualTriggers - 1;
                             }
 
                             anim.Index = transition.Index;
+                            curFrame = 0;
                             anim.Frame = 0;
                             anim.PrevFrame = 0;
                             anim.Time = 0f;
                             animA = ref blobAnimator.Animations[anim.Index];
-
                             floatFrameA = 0f;
                             break;
                         }
                     }
                 }
 
-                // PHASE 2: VISUAL LOGIC
-                float lerpFactor = floatFrameA - anim.Frame;
-                bool isEnd = anim.Frame + 1 >= animA.Frames;
-                ushort wrappedFrame = (ushort) math.select(anim.Frame, 0, animA.Loop);
-                ushort nextFrameA = (ushort) math.select(anim.Frame + 1, wrappedFrame, isEnd);
+                float lerpFactor = floatFrameA - curFrame;
+                bool isEnd = curFrame + 1 >= animA.Frames;
+                uint wrappedFrame = math.select((uint) curFrame, 0u, animA.Loop);
+                uint nextFrameA = math.select((uint) curFrame + 1u, wrappedFrame, isEnd);
 
                 uint bCount = blobAnimator.BoneCount;
-                uint offsetA0 = blob.Offset + animA.Start + anim.Frame * bCount;
-                uint offsetA1 = blob.Offset + animA.Start + nextFrameA * bCount;
+                uint baseOffset = blob.Offset + animA.Start;
+                uint offsetA0 = baseOffset + curFrame * bCount;
+                uint offsetA1 = baseOffset + nextFrameA * bCount;
 
-                GpuStateArray[gpuIndex.Value] = new GpuInstanceAnimState
+                ((GpuInstanceAnimState*) GpuStateArray.GetUnsafePtr())[gpuIndex.Value] = new GpuInstanceAnimState
                 {
                     FrameA0 = offsetA0,
                     FrameA1 = offsetA1,

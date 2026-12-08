@@ -1,5 +1,4 @@
-﻿using System.Collections.Generic;
-using SnivelerCode.GpuAnimation.DemoZone3;
+using System.Collections.Generic;
 using Unity.Burst;
 using Unity.Collections;
 using Unity.Collections.LowLevel.Unsafe;
@@ -37,7 +36,6 @@ namespace SnivelerCode.GpuAnimation.DemoZone3
             state.RequireForUpdate<Demo3BattleData>();
         }
 
-
         [BurstCompile]
         public void OnDestroy(ref SystemState state)
         {
@@ -46,6 +44,7 @@ namespace SnivelerCode.GpuAnimation.DemoZone3
             if (Heatmap.IsCreated) Heatmap.Dispose();
         }
 
+        [BurstCompile]
         public void OnUpdate(ref SystemState state)
         {
             var battle = SystemAPI.GetSingleton<Demo3BattleData>();
@@ -54,31 +53,42 @@ namespace SnivelerCode.GpuAnimation.DemoZone3
             if (entityCount == 0) return;
 
             const float mapSize = 200f;
-            _microGridWidth = (int) math.ceil(mapSize / battle.MicroCellSize);
-            _microGridHeight = (int) math.ceil(mapSize / battle.MicroCellSize);
+            float invMicroCellSize = math.rcp(battle.MicroCellSize);
+            _microGridWidth = (int) math.ceil(mapSize * invMicroCellSize);
+            _microGridHeight = (int) math.ceil(mapSize * invMicroCellSize);
             int totalMicroCells = _microGridWidth * _microGridHeight;
 
             if (!SortedSpatialData.IsCreated || SortedSpatialData.Length < entityCount)
             {
                 if (SortedSpatialData.IsCreated) SortedSpatialData.Dispose();
-                SortedSpatialData =
-                    new NativeArray<Demo3SpatialData>(math.max(entityCount, 50000), Allocator.Persistent);
+                SortedSpatialData = new NativeArray<Demo3SpatialData>(
+                    math.max(math.ceilpow2(entityCount), 65536),
+                    Allocator.Persistent,
+                    NativeArrayOptions.UninitializedMemory);
             }
 
             if (!MicroGridOffsets.IsCreated || MicroGridOffsets.Length < totalMicroCells)
             {
                 if (MicroGridOffsets.IsCreated) MicroGridOffsets.Dispose();
-                MicroGridOffsets = new NativeArray<int2>(totalMicroCells, Allocator.Persistent);
+                MicroGridOffsets = new NativeArray<int2>(
+                    totalMicroCells,
+                    Allocator.Persistent,
+                    NativeArrayOptions.UninitializedMemory);
             }
 
-            if (!Heatmap.IsCreated)
+            int heatCells = battle.GridSize.x * battle.GridSize.y;
+            if (!Heatmap.IsCreated || Heatmap.Length < heatCells)
             {
-                Heatmap = new NativeArray<HeatmapCell>(battle.GridSize.x * battle.GridSize.y, Allocator.Persistent);
+                if (Heatmap.IsCreated) Heatmap.Dispose();
+                Heatmap = new NativeArray<HeatmapCell>(
+                    heatCells,
+                    Allocator.Persistent,
+                    NativeArrayOptions.UninitializedMemory);
             }
 
             var populateJob = new PopulateSpatialDataJob
             {
-                MicroCellSize = battle.MicroCellSize,
+                InvMicroCellSize = invMicroCellSize,
                 GridWidth = _microGridWidth,
                 GridHeight = _microGridHeight,
                 MapOffset = new float2(100f, 100f),
@@ -96,7 +106,7 @@ namespace SnivelerCode.GpuAnimation.DemoZone3
                 SpatialData = SortedSpatialData,
                 MicroGridOffsets = MicroGridOffsets,
                 Heatmap = Heatmap,
-                HeatCellSize = battle.HeatCellSize,
+                InvHeatCellSize = math.rcp(battle.HeatCellSize),
                 HeatGridSize = battle.GridSize,
                 HeatGridOrigin = battle.GridOrigin
             }.Schedule(sortJob);
@@ -104,16 +114,13 @@ namespace SnivelerCode.GpuAnimation.DemoZone3
 
         private struct SortRequestsByEntityIndex : IComparer<Demo3SpatialData>
         {
-            public int Compare(Demo3SpatialData x, Demo3SpatialData y)
-            {
-                return x.CellIndex.CompareTo(y.CellIndex);
-            }
+            public int Compare(Demo3SpatialData x, Demo3SpatialData y) => x.CellIndex - y.CellIndex;
         }
 
-        [BurstCompile]
-        private partial struct PopulateSpatialDataJob : IJobEntity
+        [BurstCompile(OptimizeFor = OptimizeFor.Performance, FloatMode = FloatMode.Fast, DisableSafetyChecks = true)]
+        private unsafe partial struct PopulateSpatialDataJob : IJobEntity
         {
-            public float MicroCellSize;
+            public float InvMicroCellSize;
             public int GridWidth;
             public int GridHeight;
             public float2 MapOffset;
@@ -123,12 +130,12 @@ namespace SnivelerCode.GpuAnimation.DemoZone3
                 in Demo3CombatData combat)
             {
                 float2 pos = transform.Position.xz + MapOffset;
-                int cellX = math.clamp((int) math.floor(pos.x / MicroCellSize), 0, GridWidth - 1);
-                int cellY = math.clamp((int) math.floor(pos.y / MicroCellSize), 0, GridHeight - 1);
+                int2 cell = math.clamp((int2) math.floor(pos * InvMicroCellSize), int2.zero,
+                    new int2(GridWidth - 1, GridHeight - 1));
 
-                SpatialData[index] = new Demo3SpatialData
+                ((Demo3SpatialData*) SpatialData.GetUnsafePtr())[index] = new Demo3SpatialData
                 {
-                    CellIndex = cellY * GridWidth + cellX,
+                    CellIndex = cell.y * GridWidth + cell.x,
                     Entity = entity,
                     Position = transform.Position.xz,
                     Team = combat.Team
@@ -136,46 +143,39 @@ namespace SnivelerCode.GpuAnimation.DemoZone3
             }
         }
 
-        [BurstCompile]
-        private struct BuildOffsetsAndHeatmapJob : IJob
+        [BurstCompile(OptimizeFor = OptimizeFor.Performance, FloatMode = FloatMode.Fast, DisableSafetyChecks = true)]
+        private unsafe struct BuildOffsetsAndHeatmapJob : IJob
         {
             public int EntityCount;
             [ReadOnly] public NativeArray<Demo3SpatialData> SpatialData;
             public NativeArray<int2> MicroGridOffsets;
             public NativeArray<HeatmapCell> Heatmap;
 
-            public float HeatCellSize;
+            public float InvHeatCellSize;
             public int2 HeatGridSize;
             public float2 HeatGridOrigin;
 
             public void Execute()
             {
-                unsafe
-                {
-                    UnsafeUtility.MemClear(
-                        MicroGridOffsets.GetUnsafePtr(),
-                        MicroGridOffsets.Length * sizeof(int2));
-                }
+                int2* offsetsPtr = (int2*) MicroGridOffsets.GetUnsafePtr();
+                HeatmapCell* heatPtr = (HeatmapCell*) Heatmap.GetUnsafePtr();
+                Demo3SpatialData* spatialPtr = (Demo3SpatialData*) SpatialData.GetUnsafeReadOnlyPtr();
 
-                unsafe
-                {
-                    UnsafeUtility.MemClear(
-                        Heatmap.GetUnsafePtr(),
-                        Heatmap.Length * sizeof(HeatmapCell));
-                }
+                UnsafeUtility.MemClear(offsetsPtr, (long) MicroGridOffsets.Length * sizeof(int2));
+                UnsafeUtility.MemClear(heatPtr, (long) Heatmap.Length * sizeof(HeatmapCell));
 
                 if (EntityCount == 0) return;
 
-                int currentCell = SpatialData[0].CellIndex;
+                int currentCell = spatialPtr[0].CellIndex;
                 int currentStart = 0;
                 int currentCount = 0;
 
                 for (int i = 0; i < EntityCount; i++)
                 {
-                    var data = SpatialData[i];
+                    var data = spatialPtr[i];
                     if (data.CellIndex != currentCell)
                     {
-                        MicroGridOffsets[currentCell] = new int2(currentStart, currentCount);
+                        offsetsPtr[currentCell] = new int2(currentStart, currentCount);
                         currentCell = data.CellIndex;
                         currentStart = i;
                         currentCount = 0;
@@ -184,20 +184,18 @@ namespace SnivelerCode.GpuAnimation.DemoZone3
                     currentCount++;
 
                     float2 localPos = data.Position - HeatGridOrigin;
-                    int hX = (int) math.floor(localPos.x / HeatCellSize);
-                    int hY = (int) math.floor(localPos.y / HeatCellSize);
+                    int2 hCell = (int2) math.floor(localPos * InvHeatCellSize);
 
-                    if (hX >= 0 && hX < HeatGridSize.x && hY >= 0 && hY < HeatGridSize.y)
+                    if ((uint) hCell.x < (uint) HeatGridSize.x && (uint) hCell.y < (uint) HeatGridSize.y)
                     {
-                        int hIndex = hY * HeatGridSize.x + hX;
-                        var cell = Heatmap[hIndex];
-                        if (data.Team == Demo3Faction.Red) cell.RedCount++;
-                        else cell.BlueCount++;
-                        Heatmap[hIndex] = cell;
+                        int hIndex = hCell.y * HeatGridSize.x + hCell.x;
+                        int isRed = math.select(0, 1, data.Team == Demo3Faction.Red);
+                        heatPtr[hIndex].RedCount += isRed;
+                        heatPtr[hIndex].BlueCount += 1 - isRed;
                     }
                 }
 
-                MicroGridOffsets[currentCell] = new int2(currentStart, currentCount);
+                offsetsPtr[currentCell] = new int2(currentStart, currentCount);
             }
         }
     }

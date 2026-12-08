@@ -1,4 +1,4 @@
-﻿using SnivelerCode.GpuAnimation.Runtime.Components;
+using SnivelerCode.GpuAnimation.Runtime.Components;
 using Unity.Mathematics;
 using UnityEngine;
 
@@ -6,6 +6,8 @@ namespace SnivelerCode.GpuAnimation.Runtime.Utils
 {
     internal sealed class DummyBuffer
     {
+        private static readonly float3x4[] _emptyMatrices = {float3x4.zero, float3x4.zero};
+        private readonly GpuInstanceAnimState[] _stateStaging = new GpuInstanceAnimState[2];
         private GraphicsBuffer _buffer;
         private GraphicsBuffer _stateBuffer;
 
@@ -14,14 +16,16 @@ namespace SnivelerCode.GpuAnimation.Runtime.Utils
             if (_buffer == null || !_buffer.IsValid())
             {
                 _buffer = new GraphicsBuffer(GraphicsBuffer.Target.Structured, 2, 48);
-                _buffer.SetData(new[] {float3x4.zero, float3x4.zero});
+                _buffer.SetData(_emptyMatrices);
                 Shader.SetGlobalBuffer(AnimatorUtils.AnimBufferLbs, _buffer);
             }
 
             if (_stateBuffer == null || !_stateBuffer.IsValid())
             {
                 _stateBuffer = new GraphicsBuffer(GraphicsBuffer.Target.Structured, 2, 16);
-                _stateBuffer.SetData(new[] {default(GpuInstanceAnimState), default(GpuInstanceAnimState)});
+                _stateStaging[0] = default;
+                _stateStaging[1] = default;
+                _stateBuffer.SetData(_stateStaging);
                 Shader.SetGlobalBuffer(AnimatorUtils.AnimBufferState, _stateBuffer);
             }
         }
@@ -49,10 +53,12 @@ namespace SnivelerCode.GpuAnimation.Runtime.Utils
             Shader.SetGlobalBuffer(AnimatorUtils.AnimBufferState, _stateBuffer);
         }
 
-        public void Set(GpuInstanceAnimState data)
+        public void Set(in GpuInstanceAnimState data)
         {
             if (_stateBuffer == null || !_stateBuffer.IsValid()) return;
-            _stateBuffer.SetData(new[] {default(GpuInstanceAnimState), data});
+            _stateStaging[0] = default;
+            _stateStaging[1] = data;
+            _stateBuffer.SetData(_stateStaging);
             Shader.SetGlobalBuffer(AnimatorUtils.AnimBufferState, _stateBuffer);
         }
     }

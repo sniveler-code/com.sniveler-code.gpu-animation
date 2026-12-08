@@ -380,7 +380,7 @@ namespace SnivelerCode.GpuAnimation.Editor.Window
             foreach (ChildAnimatorState animatorState in stateMachine.states)
             {
                 AnimatorState state = animatorState.state;
-                var clipInstance = new ClipInstance {Enable = true, Fps = 60, Speed = 1f, StateName = state.name};
+                var clipInstance = new ClipInstance {Enable = true, Fps = 60, StateName = state.name};
 
                 var animationTemplate = AssetDatabase.LoadAssetAtPath<VisualTreeAsset>(_animatorUxml)
                     .Instantiate().Q<VisualElement>("RootElement");

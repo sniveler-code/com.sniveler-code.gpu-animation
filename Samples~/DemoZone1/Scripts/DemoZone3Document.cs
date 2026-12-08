@@ -4,6 +4,7 @@ using Unity.Burst.Intrinsics;
 using Unity.Collections;
 using Unity.Collections.LowLevel.Unsafe;
 using Unity.Entities;
+using Unity.Jobs;
 using Unity.Jobs.LowLevel.Unsafe;
 using Unity.Mathematics;
 using UnityEngine;
@@ -21,10 +22,7 @@ namespace SnivelerCode.GpuAnimation.DemoZone3
         private struct HashMap
         {
             public int RedWarriors;
-
             public int BlueWarriors;
-
-            // False Sharing
             public int4 Trash1;
             public int4 Trash2;
             public int4 Trash3;
@@ -47,6 +45,14 @@ namespace SnivelerCode.GpuAnimation.DemoZone3
         private EntityQuery _queryRedWarriors;
         private EntityQuery _queryBlueWarriors;
 
+        private NativeArray<HashMap> _threadResults;
+        private JobHandle _countJobHandle;
+        private bool _jobScheduled;
+        private int _lastRedCount = -1;
+        private int _lastBlueCount = -1;
+        private int _lastFps = -1;
+        private long _lastAllocKb = -1;
+
         private void Start()
         {
             _entityManager = World.DefaultGameObjectInjectionWorld.EntityManager;
@@ -56,13 +62,19 @@ namespace SnivelerCode.GpuAnimation.DemoZone3
                 typeof(Demo3DebugRedWarriorTag)
             );
 
-
             _queryBlueWarriors = _entityManager.CreateEntityQuery(
                 typeof(Demo3SpawnerData),
                 typeof(Demo3DebugBlueWarriorTag)
             );
 
-            _unitsQuery = _entityManager.CreateEntityQuery(typeof(Demo3CombatData));
+            _unitsQuery = _entityManager.CreateEntityQuery(
+                ComponentType.ReadOnly<Demo3UnitConfig>(),
+                ComponentType.ReadOnly<Demo3CombatData>(),
+                ComponentType.Exclude<Demo3DeadData>()
+            );
+
+            const int workerCount = JobsUtility.MaxJobThreadCount + 1;
+            _threadResults = new NativeArray<HashMap>(workerCount, Allocator.Persistent);
 
             var document = GetComponent<UIDocument>();
 
@@ -77,6 +89,20 @@ namespace SnivelerCode.GpuAnimation.DemoZone3
 
             _blueWarriorsCount = document.rootVisualElement.Q<Label>("blueWarriorsCount");
             _redWarriorsCount = document.rootVisualElement.Q<Label>("redWarriorsCount");
+        }
+
+        private void OnDestroy()
+        {
+            if (_jobScheduled)
+            {
+                _countJobHandle.Complete();
+                _jobScheduled = false;
+            }
+
+            if (_threadResults.IsCreated)
+            {
+                _threadResults.Dispose();
+            }
         }
 
         private void Update()
@@ -98,63 +124,86 @@ namespace SnivelerCode.GpuAnimation.DemoZone3
 
             if (_accumulatedTime >= 0.5f)
             {
-                float fps = _framesCount / _accumulatedTime;
-                _fpsLabel.text = $"FPS: {Mathf.RoundToInt(fps)}";
+                int fps = Mathf.RoundToInt(_framesCount / _accumulatedTime);
+                if (fps != _lastFps)
+                {
+                    _lastFps = fps;
+                    _fpsLabel.text = $"FPS: {fps}";
+                }
+
                 _accumulatedTime = 0f;
                 _framesCount = 0;
 
-                long allocKb = math.max(0, _currentAlloc);
-                _gcLabel.text = $"GC Alloc: {allocKb / 1024.0:000} KB";
+                long allocKb = math.max(0L, _currentAlloc) / 1024L;
+                if (allocKb != _lastAllocKb)
+                {
+                    _lastAllocKb = allocKb;
+                    _gcLabel.text = $"GC Alloc: {allocKb:000} KB";
+                }
             }
         }
 
         private void TriggerSpawner(EntityQuery query)
         {
             if (query.IsEmpty) return;
-            var entities = query.ToEntityArray(Allocator.Temp);
-            foreach (var entity in entities)
+            using var entities = query.ToEntityArray(Allocator.Temp);
+            for (int i = 0; i < entities.Length; i++)
             {
+                var entity = entities[i];
                 var spawnData = _entityManager.GetComponentData<Demo3SpawnerData>(entity);
                 spawnData.Progress = spawnData.SpawnTime;
                 _entityManager.SetComponentData(entity, spawnData);
             }
-
-            entities.Dispose();
         }
 
-        private void LateUpdate()
+        private unsafe void LateUpdate()
         {
-            if (Time.frameCount % 16 != 0) return;
-
-            var configHandle = _entityManager.GetComponentTypeHandle<Demo3UnitConfig>(true);
-            var combatHandle = _entityManager.GetComponentTypeHandle<Demo3CombatData>(true);
-
-            const int workerCount = JobsUtility.MaxJobThreadCount + 1;
-            var threadResults = new NativeArray<HashMap>(workerCount, Allocator.TempJob);
-
-            var job = new CalcHashChunkJob
+            if (_jobScheduled && _countJobHandle.IsCompleted)
             {
-                ThreadResults = threadResults,
-                ConfigHandle = configHandle,
-                CombatHandle = combatHandle
-            }.ScheduleParallel(_unitsQuery, default);
+                _countJobHandle.Complete();
+                _jobScheduled = false;
 
-            job.Complete();
+                int blue = 0;
+                int red = 0;
+                for (int i = 0; i < _threadResults.Length; i++)
+                {
+                    blue += _threadResults[i].BlueWarriors;
+                    red += _threadResults[i].RedWarriors;
+                }
 
-            HashMap hashMap = default;
-            for (int i = 0; i < threadResults.Length; i++)
-            {
-                hashMap.BlueWarriors += threadResults[i].BlueWarriors;
-                hashMap.RedWarriors += threadResults[i].RedWarriors;
+                if (blue != _lastBlueCount)
+                {
+                    _lastBlueCount = blue;
+                    _blueWarriorsCount.text = blue.ToString();
+                }
+
+                if (red != _lastRedCount)
+                {
+                    _lastRedCount = red;
+                    _redWarriorsCount.text = red.ToString();
+                }
             }
 
-            _blueWarriorsCount.text = hashMap.BlueWarriors.ToString();
-            _redWarriorsCount.text = hashMap.RedWarriors.ToString();
+            if (!_jobScheduled && Time.frameCount % 16 == 0)
+            {
+                UnsafeUtility.MemClear(_threadResults.GetUnsafePtr(),
+                    (long) _threadResults.Length * sizeof(HashMap));
 
-            threadResults.Dispose();
+                var configHandle = _entityManager.GetComponentTypeHandle<Demo3UnitConfig>(true);
+                var combatHandle = _entityManager.GetComponentTypeHandle<Demo3CombatData>(true);
+
+                _countJobHandle = new CalcHashChunkJob
+                {
+                    ThreadResults = _threadResults,
+                    ConfigHandle = configHandle,
+                    CombatHandle = combatHandle
+                }.ScheduleParallel(_unitsQuery, default);
+
+                _jobScheduled = true;
+            }
         }
 
-        [BurstCompile]
+        [BurstCompile(OptimizeFor = OptimizeFor.Performance, DisableSafetyChecks = true)]
         private struct CalcHashChunkJob : IJobChunk
         {
             [NativeDisableParallelForRestriction] public NativeArray<HashMap> ThreadResults;
@@ -172,15 +221,10 @@ namespace SnivelerCode.GpuAnimation.DemoZone3
                 for (int i = 0; i < configArray.Length; i++)
                 {
                     ref readonly Demo3UnitConfigBlob staticData = ref configArray[i].Value.Value;
-                    if (staticData.UnityType == Demo3UnitType.Melee && combatArray[i].Team == Demo3Faction.Blue)
-                    {
-                        localStats.BlueWarriors++;
-                    }
-
-                    if (staticData.UnityType == Demo3UnitType.Melee && combatArray[i].Team == Demo3Faction.Red)
-                    {
-                        localStats.RedWarriors++;
-                    }
+                    if (staticData.UnityType != Demo3UnitType.Melee) continue;
+                    int isBlue = math.select(0, 1, combatArray[i].Team == Demo3Faction.Blue);
+                    localStats.BlueWarriors += isBlue;
+                    localStats.RedWarriors += 1 - isBlue;
                 }
 
                 ThreadResults[_threadIndex] = localStats;

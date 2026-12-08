@@ -18,6 +18,7 @@ namespace SnivelerCode.GpuAnimation.Editor.Window
     {
         public bool Enable;
         private int _fps = 60;
+
         public int Fps
         {
             get => _fps;
@@ -28,7 +29,7 @@ namespace SnivelerCode.GpuAnimation.Editor.Window
                 _fps = Mathf.Clamp(value, 1, 255);
             }
         }
-        public float Speed;
+
         public string StateName;
     }
 
