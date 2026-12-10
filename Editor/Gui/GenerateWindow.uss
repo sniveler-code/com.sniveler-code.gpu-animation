@@ -249,5 +249,5 @@
     width: 16px;
     height: 16px;
     margin-right: 80px;
-    background-image: url("/Packages/com.sniveler-code.gpu-animation/Editor/Regular/_animator_settings.png");
+    background-image: url("/Packages/com.sniveler-code.gpu-animation/Editor/Regular/animator_settings.png");
 }

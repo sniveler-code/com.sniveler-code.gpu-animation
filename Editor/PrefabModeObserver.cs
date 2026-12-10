@@ -20,6 +20,7 @@ namespace SnivelerCode.GpuAnimation.Editor
             PrefabStage.prefabStageOpened += OnPrefabStageOpened;
             PrefabStage.prefabStageClosing += OnPrefabStageClosing;
             AssemblyReloadEvents.beforeAssemblyReload += OnBeforeAssemblyReload;
+            EditorApplication.playModeStateChanged += OnPlayModeStateChanged;
             EditorApplication.quitting += OnEditorQuitting;
             AppDomain.CurrentDomain.DomainUnload += OnDomainUnload;
         }
@@ -38,13 +39,18 @@ namespace SnivelerCode.GpuAnimation.Editor
             int lengthLbs = matrices.Length;
             if (lengthLbs > 0)
             {
-                _gpuBufferLbs?.Dispose();
+                ReleaseGpuBuffer();
                 _gpuBufferLbs = new GraphicsBuffer(GraphicsBuffer.Target.Structured, lengthLbs, 48);
                 _gpuBufferLbs.SetData(matrices);
 
                 if (!_gpuBufferLbs.IsValid()) return;
                 Shader.SetGlobalBuffer(RuntimeAnimatorUtils.AnimBufferLbs, _gpuBufferLbs);
             }
+        }
+
+        private static void OnPlayModeStateChanged(PlayModeStateChange state)
+        {
+            if (state == PlayModeStateChange.ExitingEditMode) ResetStatics();
         }
 
         private static void OnDomainUnload(object sender, EventArgs e) => Cleanup();
@@ -56,12 +62,7 @@ namespace SnivelerCode.GpuAnimation.Editor
         private static void OnPrefabStageClosing(PrefabStage prefabStage)
         {
             RuntimeAnimatorUtils.SetDummyBuffer();
-
-            if (_gpuBufferLbs != null)
-            {
-                _gpuBufferLbs.Dispose();
-                _gpuBufferLbs = null;
-            }
+            ReleaseGpuBuffer();
 
             GameObject root = prefabStage.prefabContentsRoot;
             if (root == null) return;
@@ -86,13 +87,23 @@ namespace SnivelerCode.GpuAnimation.Editor
 
         private static void Cleanup()
         {
-            if (_gpuBufferLbs != null)
-            {
-                if (_gpuBufferLbs.IsValid()) _gpuBufferLbs.Dispose();
-                _gpuBufferLbs = null;
-            }
-
+            ReleaseGpuBuffer();
+            _sharedPropertyBlock = null;
             RuntimeAnimatorUtils.ReleaseDummyBuffer();
+        }
+
+        private static void ResetStatics()
+        {
+            if (_gpuBufferLbs != null) RuntimeAnimatorUtils.SetDummyBuffer();
+            ReleaseGpuBuffer();
+            _sharedPropertyBlock = null;
+        }
+
+        private static void ReleaseGpuBuffer()
+        {
+            if (_gpuBufferLbs == null) return;
+            if (_gpuBufferLbs.IsValid()) _gpuBufferLbs.Dispose();
+            _gpuBufferLbs = null;
         }
     }
 }
