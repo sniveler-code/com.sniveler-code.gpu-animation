@@ -44,7 +44,6 @@ namespace SnivelerCode.GpuAnimation.DemoZone3
             if (Heatmap.IsCreated) Heatmap.Dispose();
         }
 
-        [BurstCompile]
         public void OnUpdate(ref SystemState state)
         {
             var battle = SystemAPI.GetSingleton<Demo3BattleData>();

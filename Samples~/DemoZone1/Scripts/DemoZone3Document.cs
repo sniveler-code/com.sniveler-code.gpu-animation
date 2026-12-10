@@ -191,14 +191,16 @@ namespace SnivelerCode.GpuAnimation.DemoZone3
 
                 var configHandle = _entityManager.GetComponentTypeHandle<Demo3UnitConfig>(true);
                 var combatHandle = _entityManager.GetComponentTypeHandle<Demo3CombatData>(true);
+                var dependency = _unitsQuery.GetDependency();
 
                 _countJobHandle = new CalcHashChunkJob
                 {
                     ThreadResults = _threadResults,
                     ConfigHandle = configHandle,
                     CombatHandle = combatHandle
-                }.ScheduleParallel(_unitsQuery, default);
+                }.ScheduleParallel(_unitsQuery, dependency);
 
+                _unitsQuery.AddDependency(_countJobHandle);
                 _jobScheduled = true;
             }
         }
@@ -218,7 +220,8 @@ namespace SnivelerCode.GpuAnimation.DemoZone3
                 var combatArray = chunk.GetNativeArray(ref CombatHandle);
                 var localStats = ThreadResults[_threadIndex];
 
-                for (int i = 0; i < configArray.Length; i++)
+                var enumerator = new ChunkEntityEnumerator(useEnabledMask, chunkEnabledMask, chunk.Count);
+                while (enumerator.NextEntityIndex(out int i))
                 {
                     ref readonly Demo3UnitConfigBlob staticData = ref configArray[i].Value.Value;
                     if (staticData.UnityType != Demo3UnitType.Melee) continue;

@@ -65,6 +65,9 @@ namespace SnivelerCode.GpuAnimation.DemoZone3
 
             var hashSystem = state.WorldUnmanaged.GetExistingUnmanagedSystem<Demo3HashSystem>();
             ref var hashSystemRef = ref state.WorldUnmanaged.GetUnsafeSystemRef<Demo3HashSystem>(hashSystem);
+            if (!hashSystemRef.SortedSpatialData.IsCreated || !hashSystemRef.MicroGridOffsets.IsCreated ||
+                !hashSystemRef.Heatmap.IsCreated || hashSystemRef.MicroGridWidth <= 0 ||
+                hashSystemRef.MicroGridHeight <= 0) return;
             var battleData = SystemAPI.GetSingleton<Demo3BattleData>();
 
             _gpuIndicesLookup.Update(ref state);
